@@ -255,6 +255,7 @@ export const dhcpClientSchema = z.object({
   ...annotation,
   client_id: z.string().default(""), hostname: z.string().default(""),
   route_metric: integer.min(0).max(4294967295).default(0), use_mtu: z.boolean().default(false),
+  use_default_route: z.boolean().optional(),
   use_domains: z.enum(["no", "route", "yes"]).default("no"),
 }).strict();
 export const dnsConfigSchema = z.object({

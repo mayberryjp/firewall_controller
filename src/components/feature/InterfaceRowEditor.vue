@@ -88,21 +88,39 @@ function change(field: Field, value: unknown): void {
         class="compact-cell-label"
         aria-hidden="true"
       >{{ field.label }}</span>
-      <select
+      <div
         v-if="!loopbacks && field.key === 'addresses'"
-        :value="form.address_mode"
-        :disabled="disabled"
-        aria-label="IPv4 configuration"
-        class="compact-select mb-2"
-        @change="changeMode(($event.target as HTMLSelectElement).value)"
+        class="dhcp-mode mb-2"
       >
-        <option value="static">
-          Static
-        </option>
-        <option value="dhcp">
-          DHCP
-        </option>
-      </select>
+        <select
+          :value="form.address_mode"
+          :disabled="disabled"
+          aria-label="IPv4 configuration"
+          class="compact-select"
+          @change="changeMode(($event.target as HTMLSelectElement).value)"
+        >
+          <option value="static">
+            Static
+          </option>
+          <option value="dhcp">
+            DHCP
+          </option>
+        </select>
+        <label
+          v-if="form.address_mode === 'dhcp'"
+          class="dhcp-default-route"
+          title="Disabling keeps DHCP addressing, DNS and non-default routes. Without another default route, management or Internet access may be lost. Applying can briefly interrupt connectivity."
+        >
+          <input
+            type="checkbox"
+            aria-label="Accept DHCP default route"
+            :checked="record(form.dhcp_client).use_default_route !== false"
+            :disabled="disabled"
+            @change="!disabled && emit('change', 'dhcp_client', { ...record(form.dhcp_client), use_default_route: ($event.target as HTMLInputElement).checked })"
+          >
+          DHCP default route
+        </label>
+      </div>
       <template v-if="loopbacks && field.key === 'mtu'">
         {{ form.mtu }}
       </template>
@@ -199,6 +217,10 @@ function change(field: Field, value: unknown): void {
 .interface-editor-row :deep(.v-field-label) { font-size: 12px; }
 .compact-select { width: 100%; height: 40px; padding: 6px 8px; border: 1px solid rgba(var(--v-theme-on-surface), 0.4); border-radius: 4px; color: inherit; background: rgb(var(--v-theme-surface)); font: inherit; font-size: 13px; appearance: auto; }
 .compact-select:disabled { opacity: 0.5; }
+.dhcp-mode { display: flex; align-items: center; gap: 8px; }
+.dhcp-mode .compact-select { flex: 1; min-width: 70px; }
+.dhcp-default-route { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.dhcp-default-route input { flex-shrink: 0; width: 16px; height: 16px; accent-color: rgb(var(--v-theme-primary)); }
 @container (max-width: 860px) {
   .editor-actions { flex-direction: row; }
 }

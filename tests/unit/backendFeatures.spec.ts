@@ -254,6 +254,31 @@ describe("required explicit WAN/LAN role", () => {
   });
 });
 describe("VLAN DHCPv4 clients", () => {
+  it.each([true, false])("preserves default-route policy %s through packages and revisions", use_default_route => {
+    const candidate = config();
+    candidate.interfaces[0] = { ...candidate.interfaces[0]!, kind: "ethernet", addresses: ["2001:db8::10/64"] };
+    candidate.dhcp_clients = { lab0: dhcpClientSchema.parse({ use_default_route }) };
+    expect(importConfig(encodeJson(candidate))).toEqual(candidate);
+    expect(transactionSchema.parse({ ...transaction(), candidate }).candidate).toEqual(candidate);
+    const revision = { revision: "2026.12.01.1", current: false, submitted_at: null, committed_at: null, config: candidate };
+    expect(revisionDetailSchema.parse(decodeJson(encodeJson(revision))).config).toEqual(candidate);
+    const before = configSchema.parse(candidate);
+    before.dhcp_clients!.lab0!.use_default_route = !use_default_route;
+    expect(requiredPermissions(differences(before, candidate))).toEqual(["transactions.write", "interfaces.write"]);
+    expect(validateConfig(candidate)).toEqual([]);
+  });
+  it.each([null, "false", 0])("rejects non-boolean DHCP default-route policy %j", use_default_route => {
+    expect(dhcpClientSchema.safeParse({ use_default_route }).success).toBe(false);
+  });
+  it("treats omitted default-route acceptance as true without dropping explicit false", () => {
+    const before = config();
+    before.dhcp_clients = { lab0: dhcpClientSchema.parse({}) };
+    const after = configSchema.parse(before);
+    after.dhcp_clients!.lab0!.use_default_route = true;
+    expect(equalConfig(before, after)).toBe(true);
+    after.dhcp_clients!.lab0!.use_default_route = false;
+    expect(equalConfig(before, after)).toBe(false);
+  });
   it("accepts a VLAN client and DHCP-following route while retaining static IPv6 and DHCP options", () => {
     const candidate = config();
     candidate.interfaces[0] = { ...candidate.interfaces[0]!, kind: "ethernet" };

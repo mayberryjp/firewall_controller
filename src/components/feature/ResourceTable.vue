@@ -62,7 +62,7 @@ function toggleStatus(row: ResourceRow, enabled: boolean): void {
 const physical = computed(() => props.section === "interfaces" && !props.loopbacks && !props.vlan && !props.wireguard);
 const compact = computed(() => physical.value || props.vlan || props.loopbacks || ["routes", "gateway_monitors", "nat", "softflowd"].includes(props.section));
 const hasChanges = computed(() => !compact.value && store.diff.some(item => item.area === props.section));
-const visibleColumns = computed(() => (physical.value ? ["name", "role", "up", "mtu", "address_mode", "addresses", "ipv6_addresses"] : props.loopbacks ? ["name", "role", "up", "mtu", "active_addresses", "address_mode"] : props.inventory ? ["name", "kind", "ownership", "role", "up", "mtu", "active_addresses"] : props.vlan ? ["name", "id", "up", "mtu", "parent", "addresses"] : props.wireguard ? ["name", "key_ref", "listen_port", "peers"] : resourceColumns[props.section])
+const visibleColumns = computed(() => (physical.value ? ["name", "role", "up", "mtu", "address_mode", "use_default_route", "addresses", "ipv6_addresses"] : props.loopbacks ? ["name", "role", "up", "mtu", "active_addresses", "address_mode"] : props.inventory ? ["name", "kind", "ownership", "role", "up", "mtu", "active_addresses"] : props.vlan ? ["name", "id", "up", "mtu", "parent", "addresses"] : props.wireguard ? ["name", "key_ref", "listen_port", "peers"] : resourceColumns[props.section])
   .filter(key => store.ipv6Enabled || key !== "ipv6_addresses"));
 const monitorMetrics = ["Health", "Loss", "Mean RTT", "Stddev", "RTT variation"];
 const hasStatus = computed(() => ["routes", "gateway_monitors", "softflowd"].includes(props.section));
@@ -99,6 +99,11 @@ function cell(value: Record<string, unknown>, key: string, discovered?: Discover
     if (key === "name") return String(value.name);
     if (key === "display_name") return String(record(value.metadata).display_name || "—");
     if (key === "address_mode") return discovered?.ownership === "unmanaged" ? "—" : rowMode(value);
+    if (key === "use_default_route") {
+      const config = store.draft ?? store.state.data?.active_transaction?.candidate ?? store.state.data?.desired;
+      const client = config?.dhcp_clients?.[String(value.name)];
+      return client ? client.use_default_route === false ? "No" : "Yes" : "—";
+    }
     if (key === "ipv6_addresses" || key === "addresses") {
       if (key === "addresses" && rowMode(value) === "DHCP") {
         const committed = store.state.data?.desired.dhcp_clients?.[String(value.name)];
@@ -124,6 +129,7 @@ function rowMode(value: Record<string, unknown>): string {
   return config?.dhcp_clients?.[String(value.name)] ? "DHCP" : "Static";
 }
 function heading(key: string): string {
+  if (physical.value && key === "use_default_route") return "DHCP default route";
   if (props.section === "routes" && key === "gateway_mode") return "Gateway type";
   if (props.section === "gateway_monitors" && key === "target") return "Probe Target";
   const labels: Record<string, string> = { display_name: "Display name", address_mode: "Mode", ipv6_addresses: "IPv6 addresses", kind: "Type", id: "VLAN ID", up: "Admin state", mtu: "MTU", source_address: "Source address", routing_table: "Routing table", key_ref: "Key reference", listen_port: "Listen port" };
@@ -653,9 +659,14 @@ function staged(value: unknown): string {
 .compact-interface-table :deep(.column-role) { width: 104px; }
 .compact-interface-table :deep(.column-up) { width: 88px; }
 .compact-interface-table :deep(.column-mtu) { width: 76px; }
-.physical-table :deep(.column-address_mode) { width: 96px; }
-.physical-table :deep(.column-ipv6_addresses) { width: 160px; }
 .compact-interface-table :deep(.column-actions) { width: 96px; }
+.physical-table :deep(.column-role) { width: 9%; }
+.physical-table :deep(.column-up) { width: 8%; }
+.physical-table :deep(.column-mtu) { width: 7%; }
+.physical-table :deep(.column-address_mode) { width: 9%; }
+.physical-table :deep(.column-use_default_route) { width: 10%; }
+.physical-table :deep(.column-ipv6_addresses) { width: 15%; }
+.physical-table :deep(.column-actions) { width: 10%; }
 .vlan-table :deep(.column-id) { width: 120px; }
 .vlan-table :deep(.column-parent) { width: 144px; }
 .vlan-table :deep(.column-actions) { width: 112px; }

@@ -58,6 +58,9 @@ export function normalize(config: Config): Config {
     settings.servers.sort();
     settings.domains.sort((first, second) => first.name.localeCompare(second.name));
   }
+  for (const client of Object.values(result.dhcp_clients ?? {})) {
+    if (client.use_default_route === true) delete client.use_default_route;
+  }
   result.interfaces.sort((a, b) => a.name.localeCompare(b.name));
   for (const link of result.interfaces) {
     link.addresses.sort();

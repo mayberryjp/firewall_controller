@@ -152,7 +152,7 @@ export function useResourceEditor(section: Section, wireguard = false, vlan = fa
       }
       const name = String(form.value.name);
       form.value.address_mode = editingConfig.value.dhcp_clients?.[name] ? "dhcp" : "static";
-      form.value.dhcp_client = dhcpClientSchema.parse(editingConfig.value.dhcp_clients?.[name] ?? {});
+      form.value.dhcp_client = dhcpClientSchema.parse(editingConfig.value.dhcp_clients?.[name] ?? { use_default_route: true });
       form.value.resolver_enabled = Boolean(editingConfig.value.dns?.[name]);
       form.value.resolver = dnsConfigSchema.parse(editingConfig.value.dns?.[name] ?? {});
     }

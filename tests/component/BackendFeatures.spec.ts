@@ -1971,7 +1971,7 @@ describe("October 17 frontend workflows", () => {
     expect(wrapper.findComponent(PhysicalInterfaceEditor).exists()).toBe(false);
     expect(wrapper.findAll("th").map(header => header.text())).not.toContain("Changes");
     expect(wrapper.find("tbody").text()).not.toContain("Unsaved");
-    expect(wrapper.find("tbody tr").findAll("td")).toHaveLength(8);
+    expect(wrapper.find("tbody tr").findAll("td")).toHaveLength(9);
   });
   it("switches inline IPv4 to DHCP without removing IPv6 or existing client options", async () => {
     const store = useControllerStore(); store.state.data!.desired.interfaces[0]!.kind = "ethernet";
@@ -1987,6 +1987,53 @@ describe("October 17 frontend workflows", () => {
     expect(store.draft?.dhcp_clients?.lab0).toMatchObject({ route_metric: 0, use_domains: "no" });
     expect(store.draft?.interfaces[0]!.role).toBe("lan");
     expect(wrapper.find("tbody").text()).toContain("DHCP");
+  });
+  it("places DHCP default-route control after Mode and stages false without a live write", async () => {
+    const store = useControllerStore(), submit = vi.spyOn(api, "submitPackage"), retry = vi.spyOn(api, "retryDHCP");
+    const confirm = vi.spyOn(window, "confirm");
+    store.state.data!.desired.interfaces[0]!.kind = "ethernet";
+    const wrapper = await render(InterfacesView, "/interfaces");
+    try {
+      const headers = wrapper.findAll("th").map(header => header.text());
+      expect(headers.slice(headers.indexOf("Mode"), headers.indexOf("IPv4") + 1)).toEqual(["Mode", "DHCP default route", "IPv4"]);
+      await wrapper.find("tbody tr").trigger("click");
+      const editor = wrapper.getComponent(PhysicalInterfaceEditor);
+      expect(editor.find('[aria-label="Accept DHCP default route"]').exists()).toBe(false);
+      await editor.get('select[aria-label="IPv4 configuration"]').setValue("dhcp");
+      const checkbox = editor.get<HTMLInputElement>('[aria-label="Accept DHCP default route"]');
+      expect(checkbox.element.checked).toBe(true);
+      expect(editor.findAll("td")[headers.indexOf("DHCP default route")]!.find("input").exists()).toBe(true);
+      await checkbox.setValue(false);
+      expect(store.draft).toBeNull();
+      await editor.get("form").trigger("submit");
+      expect(store.draft?.dhcp_clients?.lab0?.use_default_route).toBe(false);
+      expect(store.draft?.interfaces[0]!.addresses).toEqual(["2001:db8::10/64"]);
+      await wrapper.find("tbody tr").trigger("click");
+      const reopened = wrapper.getComponent(PhysicalInterfaceEditor);
+      expect(reopened.get<HTMLInputElement>('[aria-label="Accept DHCP default route"]').element.checked).toBe(false);
+      reopened.vm.$emit("change", "mtu", 1450); await flushPromises();
+      await reopened.get("form").trigger("submit");
+      expect(store.draft?.dhcp_clients?.lab0?.use_default_route).toBe(false);
+      expect(submit).not.toHaveBeenCalled(); expect(retry).not.toHaveBeenCalled(); expect(confirm).not.toHaveBeenCalled();
+    } finally { wrapper.unmount(); }
+  });
+  it.each([true, false])("preserves other VLAN DHCP options when staging default-route acceptance %s", async accepted => {
+    const store = useControllerStore(), desired = store.state.data!.desired;
+    desired.interfaces[0]!.kind = "ethernet";
+    desired.interfaces.push({
+      ...desired.interfaces[0]!, name: "wan20", kind: "vlan", addresses: ["2001:db8:20::1/64"], vlan: { parent: "lab0", id: 20 },
+    });
+    desired.dhcp_clients = { wan20: dhcpClientSchema.parse({ use_default_route: !accepted, route_metric: 100, hostname: "router" }) };
+    const wrapper = await render(VLANsView, "/vlans");
+    try {
+      await wrapper.get('button[aria-label="Edit / stage"]').trigger("click");
+      const checkbox = wrapper.get<HTMLInputElement>('[aria-label="Accept DHCP default route"]');
+      expect(checkbox.element.checked).toBe(!accepted);
+      await checkbox.setValue(accepted);
+      await wrapper.findAll("button").find(button => button.text() === "Save")!.trigger("click");
+      expect(store.draft?.dhcp_clients?.wan20).toEqual({ ...desired.dhcp_clients.wan20, use_default_route: accepted });
+      expect(store.draft?.interfaces[1]!.addresses).toEqual(["2001:db8:20::1/64"]);
+    } finally { wrapper.unmount(); }
   });
   it("edits IPv6 in its own cell, validates in place, and cancels without a popup", async () => {
     const store = useControllerStore(); store.state.data!.desired.interfaces[0]!.kind = "ethernet";
@@ -2040,7 +2087,7 @@ describe("October 17 frontend workflows", () => {
     await edit();
     await wrapper.get('select[aria-label="IPv4 configuration"]').setValue("dhcp");
     await save();
-    const client = dhcpClientSchema.parse({});
+    const client = dhcpClientSchema.parse({ use_default_route: true });
     expect(store.draft!.dhcp_clients?.vlan30).toEqual(client);
     expect(store.draft!.interfaces[1]).toMatchObject({ addresses: ["2001:db8:30::1/64"], vlan: { parent: "lab0", id: 30 } });
     expect(desired.interfaces[1]!.addresses).toEqual(["10.30.0.1/24", "2001:db8:30::1/64"]);
@@ -2698,7 +2745,7 @@ describe("October 17 frontend workflows", () => {
     expect(wrapper.find('[aria-label="Refresh interfaces"]').exists()).toBe(false);
     const headers = wrapper.findAll("th").map(header => header.text());
     const active = headers.indexOf("IPv4");
-    expect(headers).toEqual(["Name", "Role", "Admin state", "MTU", "Mode", "IPv4", "IPv6", "Actions"]);
+    expect(headers).toEqual(["Name", "Role", "Admin state", "MTU", "Mode", "DHCP default route", "IPv4", "IPv6", "Actions"]);
     const displayedRows = wrapper.findAll("tbody tr"); expect(displayedRows).toHaveLength(3);
     expect(displayedRows.map(row => cellValue(row.find("td")).split("Office")[0])).toEqual(["BR0", "LAB0", "SPARE0"]);
     const rows = ["LAB0", "SPARE0", "BR0"].map(name => displayedRows.find(row => cellValue(row.find("td")).startsWith(name))!);

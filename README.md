@@ -1363,6 +1363,19 @@ acquisition timestamps are converted from Unix seconds for display.
 Each setting has one owning editor. Physical interfaces shows discovered non-loopback links, with
 rows and **Active Addresses** from `GET /api/v1/interfaces/discovered` (`state.read`).
 Managed configuration is joined by technical name for labels, roles and settings.
+For DHCP interfaces, **DHCP default route** sits immediately to the right of
+**Mode**, using space from the IPv4 field. Its **Accept** checkbox stages
+`dhcp_clients[interface].use_default_route` through the normal Save/apply flow;
+new clients default to checked and saved false values survive unrelated edits,
+exports and revision restoration. VLAN editors show the same option beside their
+DHCP/Static selector. Static interfaces have no DHCP route control.
+Disabling retains DHCP addressing, DNS and non-default routes, but may remove
+management/Internet reachability without another default route. Explicit configured
+defaults (including DHCP-gateway routes) remain independent. Applying may briefly
+interrupt connectivity while DHCP reacquires a lease; Retry DHCP does not save
+this setting. Learned lease routes are not an inventory of installed kernel routes.
+Deploy the matching [December 1 backend](https://github.com/mayberryjp/firewall_backend/blob/main/docs/frontend-handoffs/2026-12-01.md)
+before using this option; older backends do not implement default-route suppression.
 General settings includes an optional **Domain name** beside **Host name**, stored
 as `system.domain` with the existing `system.write` permission. This is a
 display/reporting label, not an OS host-domain or DNS search-domain setting. Use lowercase labels

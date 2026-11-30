@@ -4,7 +4,7 @@ import { useControllerStore } from "@/stores/controller";
 import FieldInput from "@/components/base/FieldInput.vue";
 import { prefix } from "@/services/configuration";
 import type { ResourceRow } from "@/composables/useResourceCollection";
-import type { Field } from "@/types/forms";
+import { record, type Field } from "@/types/forms";
 
 const props = defineProps<{
   form: Record<string, unknown>;
@@ -17,7 +17,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ change: [key: string, value: unknown]; cancel: []; stage: [] }>();
 const store = useControllerStore();
-const labels: Record<string, string> = { name: "Name", role: "Role", up: "Admin state", mtu: "MTU", address_mode: "Mode", addresses: "IPv4", ipv6_addresses: "IPv6" };
+const labels: Record<string, string> = { name: "Name", role: "Role", up: "Admin state", mtu: "MTU", address_mode: "Mode", use_default_route: "DHCP default route", addresses: "IPv4", ipv6_addresses: "IPv6" };
 const fields: Record<string, Field> = {
   display_name: { key: "display_name", label: "Display name", kind: "text" },
   addresses: { key: "addresses", label: "IPv4 addresses / prefixes", kind: "text" },
@@ -95,6 +95,21 @@ function value(key: string): unknown {
           Static
         </option>
       </select>
+      <label
+        v-else-if="key === 'use_default_route' && form.address_mode === 'dhcp'"
+        class="dhcp-default-route"
+        title="Disabling keeps DHCP addressing, DNS and non-default routes. Without another default route, management or Internet access may be lost. Applying can briefly interrupt connectivity."
+      >
+        <input
+          type="checkbox"
+          aria-label="Accept DHCP default route"
+          :checked="record(form.dhcp_client).use_default_route !== false"
+          :disabled="disabled"
+          @change="change('dhcp_client', { ...record(form.dhcp_client), use_default_route: ($event.target as HTMLInputElement).checked })"
+        >
+        Accept
+      </label>
+      <span v-else-if="key === 'use_default_route'">&mdash;</span>
       <FieldInput
         v-else-if="fields[key]"
         :field="{ ...fields[key]!, disabled: disabled || (key === 'addresses' && form.address_mode === 'dhcp') }"
@@ -187,6 +202,8 @@ function value(key: string): unknown {
 .physical-editor-row :deep(.v-field-label) { font-size: 12px; }
 .compact-select { width: 100%; min-width: 0; height: 40px; padding: 6px 8px; border: 1px solid rgba(var(--v-theme-on-surface), 0.4); border-radius: 4px; color: inherit; background: rgb(var(--v-theme-surface)); font: inherit; font-size: 13px; appearance: auto; }
 .compact-select:disabled { opacity: 0.5; }
+.dhcp-default-route { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.dhcp-default-route input { width: 16px; height: 16px; accent-color: rgb(var(--v-theme-primary)); }
 @container (max-width: 860px) {
   .editor-actions { flex-direction: row; }
 }
