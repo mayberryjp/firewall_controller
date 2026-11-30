@@ -20,6 +20,8 @@ import { discordDefaults } from "@/services/discord";
 import { persistentLog, relayLog, relayStatistics, telemetryEpoch } from "../serviceTelemetryFixtures";
 import { getNetworkExperienceSummary } from "@/services/networkExperience";
 import { experienceSummary } from "../networkExperienceFixtures";
+import { getSandoStatus } from "@/services/sando";
+import { sandoStatus } from "../sandoFixtures";
 
 const deviceId = "11111111-1111-4111-8111-111111111111";
 let status = 200, body = "{}", captured: InternalAxiosRequestConfig | undefined, responseHeaders = new AxiosHeaders();
@@ -33,6 +35,24 @@ beforeEach(() => {
   onMutationCheck(() => "");
 });
 describe("controller-proxied API boundary", () => {
+  it("reads separate server-side Sando successes with one authenticated, bodyless GET", async () => {
+    const result = sandoStatus(), signal = new AbortController().signal;
+    body = encodeJson(result);
+    expect(await getSandoStatus(signal)).toEqual(result);
+    expect(captured).toMatchObject({ method: "get", url: "/sando", signal });
+    expect(captured?.data).toBeUndefined();
+    expect(captured?.headers.get("Authorization")).toBe("Bearer registry-test-session");
+    expect(adapter).toHaveBeenCalledOnce();
+  });
+  it.each([403, 503])("surfaces Sando status HTTP %s without claiming successful sync", async code => {
+    status = code; body = encodeJson({ error: "Status unavailable", transaction: null });
+    await expect(getSandoStatus()).rejects.toMatchObject({ status: code });
+    expect(adapter).toHaveBeenCalledOnce();
+  });
+  it.each([{ policies: null }, { last_success_at: 123 }, { hosts: null }])("rejects incompatible Sando status %j", async patch => {
+    body = encodeJson({ ...sandoStatus(), ...patch });
+    await expect(getSandoStatus()).rejects.toMatchObject({ incompatible: true });
+  });
   it("reads the live daemon clock with an authenticated, bodyless, queryless system-status GET", async () => {
     const sample = systemStatus(), signal = new AbortController().signal;
     body = encodeJson(sample);

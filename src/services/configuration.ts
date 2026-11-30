@@ -832,7 +832,9 @@ export function validateConfig(config: Config, parents: ParentInterface[] = [], 
     serviceNames.add(service.name);
     if (!interfaces.has(service.interface) && !parents.some((parent) => parent.name === service.interface && parent.available)) issue(`${path}.interface`, "Select a managed or available adopted capture interface", page);
     check(`${path}.collector`, page, () => endpoint(service.collector, true));
-    bound(service.sampling_rate, 1, 1000000, `${path}.sampling_rate`, page);
+    if (service.export_version !== 5 && service.export_version !== 10) issue(`${path}.export_version`, "Select NetFlow v5 or IPFIX (v10)", page);
+    bound(service.sampling_rate, 1, service.export_version === 5 ? 16383 : 1000000, `${path}.sampling_rate`, page);
+    if (service.max_message_size !== undefined) bound(service.max_message_size, 132, 65507, `${path}.max_message_size`, page);
     bound(service.max_flows, 1, 1000000, `${path}.max_flows`, page);
     bound(service.snaplen, 64, 65535, `${path}.snaplen`, page);
     if (service.capture_filter && (utf8Size(service.capture_filter) > 4096 || /[\0\r\n]/.test(service.capture_filter))) issue(`${path}.capture_filter`, "Single line, no NUL, maximum 4096 UTF-8 bytes", page);
@@ -955,6 +957,20 @@ export function requiredPermissions(diff: Difference[]): string[] {
   };
   for (const change of diff) {
     if (map[change.area]) permissions.add(map[change.area]!);
+    if (change.area === "sando") {
+      const before = change.before && typeof change.before === "object" ? change.before : {};
+      const after = change.after && typeof change.after === "object" ? change.after : {};
+      const beforeEnabled = "policy_sync_enabled" in before && before.policy_sync_enabled === true;
+      const afterEnabled = "policy_sync_enabled" in after && after.policy_sync_enabled === true;
+      const beforeHostsEnabled = "sync_enabled" in before && before.sync_enabled === true;
+      const afterHostsEnabled = "sync_enabled" in after && after.sync_enabled === true;
+      const beforeUrl = "api_url" in before ? before.api_url : "";
+      const afterUrl = "api_url" in after ? after.api_url : "";
+      if (beforeEnabled !== afterEnabled || beforeHostsEnabled !== afterHostsEnabled ||
+          (beforeEnabled || afterEnabled || beforeHostsEnabled || afterHostsEnabled) && beforeUrl !== afterUrl) {
+        permissions.add("firewall.write");
+      }
+    }
     if (change.area === "interfaces") {
       const before = change.before && typeof change.before === "object" && "wireguard" in change.before ? change.before.wireguard : undefined;
       const after = change.after && typeof change.after === "object" && "wireguard" in change.after ? change.after.wireguard : undefined;
