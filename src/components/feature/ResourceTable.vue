@@ -675,9 +675,8 @@ function staged(value: unknown): string {
 .compact-interface-table :deep(.column-actions) { width: 96px; }
 .physical-table :deep(.column-role) { width: 9%; }
 .physical-table :deep(.column-up) { width: 8%; }
-.physical-table :deep(.column-mtu) { width: 7%; }
 .physical-table :deep(.column-address_mode) { width: 9%; }
-.physical-table :deep(.column-use_default_route) { width: 10%; }
+.physical-table :deep(.column-use_default_route) { width: 9%; }
 .physical-table :deep(.column-ipv6_addresses) { width: 15%; }
 .physical-table :deep(.column-actions) { width: 10%; }
 .vlan-table :deep(.column-id) { width: 120px; }

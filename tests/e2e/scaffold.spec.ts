@@ -1061,7 +1061,9 @@ test("physical interfaces stay compact and show DHCP IPv4 read-only", async ({ p
   await expect(view.getByRole("table")).toHaveCount(1);
   await expect(view.getByRole("row")).toHaveCount(6);
   await expect(view.getByRole("columnheader", { name: "Active Addresses", exact: true })).toHaveCount(0);
-  await expect(view.getByRole("columnheader")).toHaveCount(8);
+  await expect(view.getByRole("columnheader")).toHaveText([
+    "Name", "Role", "Admin state", "MTU", "Mode", "DHCP default route", "IPv4", "IPv6", "Actions",
+  ]);
   await expect(view.getByRole("columnheader", { name: "Mode", exact: true })).toHaveCount(1);
   await expect(view.getByRole("row").filter({ hasText: "ENO1" })).toContainText("Static");
   await expect(view.getByRole("button", { name: /Reload DHCP/ })).toHaveCount(0);
