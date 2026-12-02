@@ -333,6 +333,20 @@ export const dynamicDnsStatusSchema = z.object({
 }).strict();
 export const rpfModeSchema = z.enum(["disabled", "loose", "strict"]);
 export type RpfMode = z.infer<typeof rpfModeSchema>;
+export const dropExportUrlSchema = z.string().refine(value => {
+  try {
+    const url = new URL(value);
+    return new TextEncoder().encode(value).length <= 2048 &&
+      ["http:", "https:"].includes(url.protocol) && Boolean(url.hostname) &&
+      !url.username && !url.password && !value.includes("?") && !value.includes("#") &&
+      url.pathname === "/v1/firewall/drops" && url.href === value;
+  } catch { return false; }
+}, "Use a canonical HTTP(S) URL ending in /v1/firewall/drops, without credentials, query or fragment (maximum 2048 bytes).");
+export const dropExportConfigSchema = z.object({
+  url: dropExportUrlSchema,
+  token_ref: z.string().regex(/^[a-f0-9]{32}$/, "A saved drop export token is required."),
+}).strict();
+export const dropExportTokenSchema = z.string().min(1).max(4096).regex(/^[A-Za-z0-9._~+/=-]+$/, "Use a bearer token containing only ASCII letters, digits or -._~+/=.");
 const rpfRuntimeFields = { mode: rpfModeSchema, family: z.literal("ipv4") };
 export const rpfRuntimeSchema = z.discriminatedUnion("status", [
   z.object({
@@ -351,6 +365,7 @@ export const configSchema = z.object({
   firewall: z.object({
     allow_all_icmp: z.boolean().default(true),
     drop_logging_enabled: z.boolean().default(true),
+    drop_export: dropExportConfigSchema.nullable().optional(),
     rpf_mode: rpfModeSchema.default("disabled"),
     // Retired fields must fail instead of being pruned as unknown response keys.
     spoof_block: z.never().optional(),

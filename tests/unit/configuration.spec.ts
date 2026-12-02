@@ -120,6 +120,68 @@ describe("global firewall drop logging", () => {
   });
 });
 
+describe("HTTP firewall drop export", () => {
+  const destination = { url: "https://collector.example/v1/firewall/drops", token_ref: "a".repeat(32) };
+  it("preserves destinations through imports, normalization, transactions and change review", () => {
+    const before = config(), after = config();
+    after.firewall.drop_export = destination;
+    expect(importConfig(encodeJson(after)).firewall.drop_export).toEqual(destination);
+    expect(normalize(after).firewall.drop_export).toEqual(destination);
+    expect(transactionSchema.parse({ ...transaction(), candidate: after }).candidate.firewall.drop_export).toEqual(destination);
+    const changes = differences(before, after);
+    expect(changes).toEqual([{
+      area: "firewall-drop-export", identity: "HTTP drop export", kind: "modified", before: undefined, after: destination,
+    }]);
+    expect(requiredPermissions(changes)).toEqual(["transactions.write", "firewall.write"]);
+    expect(differenceContext(before, after, changes[0]!).after).toEqual(after);
+    const removal = differences(after, before);
+    expect(differenceContext(after, before, removal[0]!).after).toEqual(before);
+    const rotated = config(); rotated.firewall.drop_export = { ...destination, token_ref: "b".repeat(32) };
+    expect(differences(after, rotated)).toHaveLength(1);
+    expect(validateConfig(after)).toEqual([]);
+  });
+  it("treats null as disabled, requires capture, and preserves capture when export is removed", () => {
+    const before = config(), candidate = config();
+    candidate.firewall.drop_export = null;
+    expect(equalConfig(before, candidate)).toBe(true);
+    candidate.firewall.drop_export = destination;
+    candidate.firewall.drop_logging_enabled = false;
+    expect(validateConfig(candidate)).toContainEqual(expect.objectContaining({ path: "firewall.drop_export", page: "/settings/general" }));
+    delete candidate.firewall.drop_export;
+    expect(validateConfig(candidate)).toEqual([]);
+    expect(candidate.firewall.drop_logging_enabled).toBe(false);
+  });
+  it.each([
+    "https://collector.example/wrong", "ftp://collector.example/v1/firewall/drops",
+    "https://user:password@collector.example/v1/firewall/drops",
+    "https://collector.example/v1/firewall/drops?", "https://collector.example/v1/firewall/drops#",
+    "https://COLLECTOR.example/v1/firewall/drops", "https://collector.example:443/v1/firewall/drops",
+    `https://${"a".repeat(2048)}.example/v1/firewall/drops`,
+  ])("rejects an invalid or noncanonical destination %s", url => {
+    const candidate = config(); candidate.firewall.drop_export = { ...destination, url };
+    expect(configSchema.safeParse(candidate).success).toBe(false);
+    expect(validateConfig(candidate)).toContainEqual(expect.objectContaining({ path: "firewall.drop_export.url" }));
+  });
+  it("requires IPv6 for a literal IPv6 receiver but accepts plaintext HTTP explicitly", () => {
+    const candidate = config();
+    candidate.interfaces[0]!.addresses = ["192.0.2.10/24"];
+    candidate.firewall.drop_export = { ...destination, url: "https://[2001:db8::1]/v1/firewall/drops" };
+    candidate.ipv6_enabled = false;
+    expect(validateConfig(candidate)).toContainEqual(expect.objectContaining({ path: "firewall.drop_export.url" }));
+    candidate.ipv6_enabled = true;
+    expect(validateConfig(candidate)).toEqual([]);
+    candidate.ipv6_enabled = false;
+    candidate.firewall.drop_export.url = "http://collector.example/v1/firewall/drops";
+    expect(validateConfig(candidate)).toEqual([]);
+  });
+  it.each([
+    { url: destination.url }, { ...destination, token_ref: "A".repeat(32) },
+    { ...destination, token_ref: "" }, { ...destination, token: "not-an-inline-secret" },
+  ])("rejects missing references and inline credentials", drop_export => {
+    expect(configSchema.safeParse({ ...config(), firewall: { ...config().firewall, drop_export } }).success).toBe(false);
+  });
+});
+
 describe("explicit IPv6 policy", () => {
   function ipv4Config() {
     const value = config();

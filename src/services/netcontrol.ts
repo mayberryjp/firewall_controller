@@ -17,6 +17,7 @@ import { firewallCountersSchema, firewallDenyPageSchema, firewallDenyQuerySchema
 import { dnsLookupRequestSchema, dnsLookupSchema, restartResponseSchema, restartTargetSchema, type DNSLookupRequest } from "@/services/operations";
 import {
   adoptVlanRequestSchema, adoptVlanResponseSchema, type AdoptVlanRequest,
+  dropExportTokenSchema,
   mqttPasswordReferenceSchema, mqttStatusSchema, dynamicDnsSecretReferenceSchema, dynamicDnsStatusSchema, timezonesSchema, systemStatusSchema,
   stateSchema, runtimeSchema, transactionSchema, revisionPageSchema, discoveredInterfacesSchema, dhcpRetrySchema, connectionsPageSchema,
   revisionSchema, revisionDetailSchema, statisticsSchema, transactionsSchema, dhcpRelayStatusPageSchema,
@@ -146,6 +147,18 @@ export async function uploadDynamicDnsSecret(secret: string, signal?: AbortSigna
     const status = error instanceof ApiFailure ? error.status : undefined;
     throw new ApiFailure(status ? `Client secret storage failed (HTTP ${status}). Check permissions and backend availability.` :
       "Client secret upload outcome is unknown. No automatic retry was made; check backend availability before another upload.", status);
+  }
+}
+export async function uploadDropExportToken(token: string, signal?: AbortSignal) {
+  const value = dropExportTokenSchema.parse(token);
+  try {
+    return await request("POST", "/services/drop-export/tokens",
+      z.object({ token_ref: z.string().regex(/^[a-f0-9]{32}$/) }).strict(), { token: value }, signal);
+  } catch (failure) {
+    const status = failure instanceof ApiFailure ? failure.status : undefined;
+    throw new ApiFailure(status ? `Drop export token upload failed (HTTP ${status}). Check firewall.write permission and backend availability.` :
+      "Drop export token upload outcome is unknown. No configuration was staged and no automatic retry was made.",
+    status, undefined, !(failure instanceof ApiFailure) || failure.uncertain, failure instanceof ApiFailure && failure.incompatible);
   }
 }
 export async function uploadMqttPassword(password: string, signal?: AbortSignal) {

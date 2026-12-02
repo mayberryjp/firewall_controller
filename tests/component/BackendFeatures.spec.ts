@@ -3090,7 +3090,9 @@ describe("October 17 frontend workflows", () => {
     const apply = vi.spyOn(store, "apply");
     const wrapper = await render(SettingsView, "/settings/general");
     try {
-      expect(wrapper.findAll(".setting-row").at(-2)!.get(".setting-name").text()).toBe("Log firewall drops");
+      expect(wrapper.findAll(".setting-row").slice(-4).map(row => row.get(".setting-name").text())).toEqual([
+        "Log firewall drops", "Drop export URL", "Drop export token", "IPv4 reverse-path filtering",
+      ]);
       const toggle = wrapper.findAllComponents(stubs.VSwitch).find(item => item.attributes("id") === "general-drop-logging")!;
       expect(toggle.props("modelValue")).toBe(true);
       toggle.vm.$emit("update:modelValue", false); await flushPromises();
@@ -3101,6 +3103,120 @@ describe("October 17 frontend workflows", () => {
       expect(requiredPermissions(store.diff)).toContain("firewall.write");
       expect(apply).not.toHaveBeenCalled();
     } finally { wrapper.unmount(); }
+  });
+  it("uploads a drop export token before staging only its reference with other General settings", async () => {
+    const store = useControllerStore(), desired = structuredClone(store.state.data!.desired);
+    const draft = cloneConfig(desired); draft.routes[0]!.metric = 42; store.stage(draft);
+    let finish!: (value: { token_ref: string }) => void;
+    const upload = vi.spyOn(api, "uploadDropExportToken").mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const submit = vi.spyOn(api, "submitPackage");
+    const wrapper = await render(SettingsView, "/settings/general");
+    const fields = wrapper.findAllComponents({ name: "VTextField" });
+    const url = fields.find(field => field.attributes("id") === "general-drop-export-url")!;
+    const token = fields.find(field => field.attributes("id") === "general-drop-export-token")!;
+    try {
+      expect(token.attributes("type")).toBe("password");
+      url.vm.$emit("update:modelValue", "https://collector.example/v1/firewall/drops");
+      token.vm.$emit("update:modelValue", "synthetic-private-token");
+      await wrapper.get("form").trigger("submit"); await flushPromises();
+      expect(upload).toHaveBeenCalledWith("synthetic-private-token", expect.any(AbortSignal));
+      expect(store.draft!.firewall.drop_export).toBeUndefined();
+      expect(wrapper.findAllComponents(stubs.VSwitch).every(toggle => toggle.props("disabled"))).toBe(true);
+      finish({ token_ref: "a".repeat(32) }); await flushPromises();
+      expect(store.draft!.firewall.drop_export).toEqual({ url: "https://collector.example/v1/firewall/drops", token_ref: "a".repeat(32) });
+      expect(store.draft!.routes[0]!.metric).toBe(42);
+      expect(JSON.stringify(store.draft)).not.toContain("synthetic-private-token");
+      expect(token.attributes("modelvalue")).toBe("");
+      expect(store.state.data!.desired).toEqual(desired);
+      expect(submit).not.toHaveBeenCalled();
+      expect(wrapper.findAllComponents(stubs.VSwitch).every(toggle => !toggle.props("disabled"))).toBe(true);
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+    } finally { wrapper.unmount(); }
+  });
+  it("preserves a saved drop export token on unrelated edits and clears the destination without disabling capture", async () => {
+    const store = useControllerStore();
+    const destination = { url: "https://collector.example/v1/firewall/drops", token_ref: "a".repeat(32) };
+    store.state.data!.desired.firewall.drop_export = destination;
+    const upload = vi.spyOn(api, "uploadDropExportToken");
+    const wrapper = await render(SettingsView, "/settings/general");
+    try {
+      wrapper.findAllComponents(stubs.VSwitch).find(item => item.attributes("id") === "general-icmp")!.vm.$emit("update:modelValue", false);
+      await wrapper.get("form").trigger("submit");
+      expect(store.draft!.firewall.drop_export).toEqual(destination);
+      expect(upload).not.toHaveBeenCalled();
+      wrapper.findAllComponents({ name: "VTextField" }).find(field => field.attributes("id") === "general-drop-export-url")!.vm.$emit("update:modelValue", "");
+      await wrapper.get("form").trigger("submit");
+      expect(store.draft!.firewall.drop_export).toBeUndefined();
+      expect(store.draft!.firewall.drop_logging_enabled).toBe(true);
+      expect(store.state.data!.desired.firewall.drop_export).toEqual(destination);
+      expect(requiredPermissions(store.diff)).toContain("firewall.write");
+    } finally { wrapper.unmount(); }
+  });
+  it.each([
+    { url: "https://collector.example/wrong", token: "synthetic-token", logging: true, message: "canonical HTTP(S) URL" },
+    { url: "https://collector.example/v1/firewall/drops", token: "", logging: true, message: "Enter a drop export token" },
+    { url: "https://collector.example/v1/firewall/drops", token: "synthetic-token", logging: false, message: "Keep Log firewall drops enabled" },
+    { url: "", token: "synthetic-token", logging: true, message: "Enter a drop export URL" },
+    { url: "https://collector.example/v1/firewall/drops", token: "invalid token", logging: true, message: "ASCII letters" },
+  ])("keeps drop export validation inline without uploading or staging ($message)", async sample => {
+    const store = useControllerStore(), upload = vi.spyOn(api, "uploadDropExportToken");
+    const wrapper = await render(SettingsView, "/settings/general");
+    try {
+      const fields = wrapper.findAllComponents({ name: "VTextField" });
+      fields.find(field => field.attributes("id") === "general-drop-export-url")!.vm.$emit("update:modelValue", sample.url);
+      fields.find(field => field.attributes("id") === "general-drop-export-token")!.vm.$emit("update:modelValue", sample.token);
+      wrapper.findAllComponents(stubs.VSwitch).find(item => item.attributes("id") === "general-drop-logging")!.vm.$emit("update:modelValue", sample.logging);
+      await wrapper.get("form").trigger("submit"); await flushPromises();
+      expect(wrapper.get("#general-drop-export-error").text()).toContain(sample.message);
+      expect(upload).not.toHaveBeenCalled();
+      expect(store.draft).toBeNull();
+      expect(wrapper.findComponent({ name: "VAlert" }).exists()).toBe(false);
+    } finally { wrapper.unmount(); }
+  });
+  it("shows failed drop export token uploads inline and clears the token without staging", async () => {
+    const store = useControllerStore();
+    let fail!: (reason: Error) => void;
+    vi.spyOn(api, "uploadDropExportToken").mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+    const wrapper = await render(SettingsView, "/settings/general");
+    const fields = wrapper.findAllComponents({ name: "VTextField" });
+    const token = fields.find(field => field.attributes("id") === "general-drop-export-token")!;
+    try {
+      fields.find(field => field.attributes("id") === "general-drop-export-url")!.vm.$emit("update:modelValue", "https://collector.example/v1/firewall/drops");
+      token.vm.$emit("update:modelValue", "synthetic-token");
+      await wrapper.get("form").trigger("submit");
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+      fail(new ApiFailure("Drop export token upload failed (HTTP 503).", 503)); await flushPromises();
+      expect(wrapper.get("#general-drop-export-error").text()).toContain("HTTP 503");
+      expect(token.attributes("modelvalue")).toBe("");
+      expect(store.draft).toBeNull();
+      expect(wrapper.findAllComponents(stubs.VSwitch).every(toggle => !toggle.props("disabled"))).toBe(true);
+    } finally { wrapper.unmount(); }
+  });
+  it.each(["draft", "session", "unmount"] as const)("does not stage stale drop export uploads after a %s change", async change => {
+    const store = useControllerStore();
+    let finish!: (value: { token_ref: string }) => void;
+    let signal: AbortSignal | undefined;
+    vi.spyOn(api, "uploadDropExportToken").mockImplementation((_token, requestSignal) => {
+      signal = requestSignal;
+      return new Promise(resolve => { finish = resolve; });
+    });
+    const wrapper = await render(SettingsView, "/settings/general");
+    const fields = wrapper.findAllComponents({ name: "VTextField" });
+    fields.find(field => field.attributes("id") === "general-drop-export-url")!.vm.$emit("update:modelValue", "https://collector.example/v1/firewall/drops");
+    fields.find(field => field.attributes("id") === "general-drop-export-token")!.vm.$emit("update:modelValue", "synthetic-token");
+    await wrapper.get("form").trigger("submit");
+    if (change === "draft") {
+      const draft = cloneConfig(store.state.data!.desired); draft.routes[0]!.metric = 99; store.stage(draft);
+    } else if (change === "session") store.sessionVersion++;
+    else wrapper.unmount();
+    await flushPromises();
+    finish({ token_ref: "a".repeat(32) }); await flushPromises();
+    expect(store.draft?.firewall.drop_export).toBeUndefined();
+    if (change === "draft") {
+      expect(store.draft!.routes[0]!.metric).toBe(99);
+      expect(wrapper.get("#general-drop-export-error").text()).toContain("Configuration changed");
+    } else expect(signal?.aborted).toBe(true);
+    if (change !== "unmount") wrapper.unmount();
   });
   it.each(["disabled", "loose", "strict"] as const)("places RPF last and stages %s without applying or changing other drafts", async mode => {
     const store = useControllerStore();

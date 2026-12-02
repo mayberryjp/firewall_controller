@@ -1,5 +1,5 @@
 import ipaddr from "ipaddr.js";
-import { configSchema, mqttSchema, blackholeSchema, systemSchema, bgpSchema, rpfModeSchema, type Config, type ManagedInterface, type ParentInterface, type RepairService, type Route } from "@/types/domain";
+import { configSchema, mqttSchema, blackholeSchema, systemSchema, bgpSchema, rpfModeSchema, dropExportConfigSchema, type Config, type ManagedInterface, type ParentInterface, type RepairService, type Route } from "@/types/domain";
 import { decodeJson, utf8Size } from "@/services/json";
 import { normalizeMDNS, validateMDNS } from "@/services/mdns";
 import { validateUDPRelay } from "@/services/udpBroadcastRelay";
@@ -49,6 +49,7 @@ export function normalize(config: Config): Config {
   result.udp_broadcast_relay?.instances.sort((first, second) => first.id - second.id);
   result.udp_broadcast_relay?.instances.forEach(instance => instance.interfaces.sort());
   if (!result.firewall.nat.destination_rewrite?.length) delete result.firewall.nat.destination_rewrite;
+  if (result.firewall.drop_export === null) delete result.firewall.drop_export;
   result.dynamic_dns?.sort((a, b) => a.name.localeCompare(b.name));
   for (const area of ["dhcp_clients", "dns"] as const) {
     if (!Object.keys(result[area] ?? {}).length) delete result[area];
@@ -218,6 +219,10 @@ export function differences(before: Config, after: Config): Difference[] {
     area: "firewall-logging", identity: "Log firewall drops", kind: "modified",
     before: old.firewall.drop_logging_enabled, after: next.firewall.drop_logging_enabled,
   });
+  if (stableJson(old.firewall.drop_export) !== stableJson(next.firewall.drop_export)) result.push({
+    area: "firewall-drop-export", identity: "HTTP drop export", kind: "modified",
+    before: old.firewall.drop_export, after: next.firewall.drop_export,
+  });
   if (old.firewall.rpf_mode !== next.firewall.rpf_mode) result.push({
     area: "firewall-rpf", identity: "IPv4 reverse-path filtering", kind: "modified",
     before: old.firewall.rpf_mode, after: next.firewall.rpf_mode,
@@ -280,6 +285,10 @@ export function differenceContext(old: Config, next: Config, change: Difference)
   else if (change.area === "firewall-policy") doc.firewall.policy = change.after as Config["firewall"]["policy"];
   else if (change.area === "firewall-icmp") doc.firewall.allow_all_icmp = change.after as boolean;
   else if (change.area === "firewall-logging") doc.firewall.drop_logging_enabled = change.after === true;
+  else if (change.area === "firewall-drop-export") {
+    if (change.after == null) delete doc.firewall.drop_export;
+    else doc.firewall.drop_export = dropExportConfigSchema.parse(change.after);
+  }
   else if (change.area === "firewall-rpf") doc.firewall.rpf_mode = rpfModeSchema.parse(change.after);
   else if (change.area === "firewall-policies") doc.firewall.policies = change.after as Config["firewall"]["policies"];
   else if (change.area === "firewall-input") doc.firewall.input = change.after as Config["firewall"]["input"];
@@ -405,6 +414,10 @@ export function ipv6Conflicts(config: Config): string[] {
   if (config.mqtt?.endpoint) {
     try { if (new URL(config.mqtt.endpoint).hostname.includes(":")) conflicts.push("mqtt.endpoint"); } catch { return conflicts; }
   }
+  if (config.firewall.drop_export?.url) {
+    try { if (new URL(config.firewall.drop_export.url).hostname.includes(":")) conflicts.push("firewall.drop_export.url"); }
+    catch { /* Invalid URLs are reported by destination validation. */ }
+  }
   return conflicts;
 }
 export function validateConfig(config: Config, parents: ParentInterface[] = [], baseline?: Config, kernelCatalog: readonly KernelTunable[] = []): ValidationIssue[] {
@@ -422,6 +435,15 @@ export function validateConfig(config: Config, parents: ParentInterface[] = [], 
     });
   }
   const issue = (path: string, message: string, page: string) => issues.push({ path, message, page });
+  if (config.firewall.drop_export != null) {
+    const parsed = dropExportConfigSchema.safeParse(config.firewall.drop_export);
+    if (!parsed.success) for (const error of parsed.error.issues) {
+      issue(`firewall.drop_export.${error.path.join(".")}`, error.message, "/settings/general");
+    }
+    if (!config.firewall.drop_logging_enabled) {
+      issue("firewall.drop_export", "Keep Log firewall drops enabled, or clear the drop export URL to disable export.", "/settings/general");
+    }
+  }
   if (!rpfModeSchema.default("disabled").safeParse(config.firewall.rpf_mode).success) {
     issue("firewall.rpf_mode", "Choose disabled, loose or strict IPv4 reverse-path filtering.", "/settings/general");
   }
@@ -950,7 +972,7 @@ export function requiredPermissions(diff: Difference[]): string[] {
     interfaces: "interfaces.write", routes: "routes.write",
     dhcp_clients: "interfaces.write", dns: "interfaces.write",
     firewall: "firewall.write", "firewall-policy": "firewall.write", "firewall-icmp": "firewall.write", "firewall-logging": "firewall.write",
-    "firewall-rpf": "firewall.write",
+    "firewall-rpf": "firewall.write", "firewall-drop-export": "firewall.write",
     "firewall-policies": "firewall.write", "firewall-input": "firewall.write", nat: "nat.write", softflowd: "softflowd.write",
     gateway_monitors: "gateway_monitors.write", ntp: "ntp.write", syslog: "syslog.write", vnstat: "vnstat.write", mdns: "mdns.write",
     mqtt: "mqtt.write", discord: "discord.write", dynamic_dns: "dynamic_dns.write", blackhole: "routes.write", system: "system.write", bgp: "bgp.write", dnat: "nat.write", udp_broadcast_relay: "udp_broadcast_relay.write", sando: "sando.write",

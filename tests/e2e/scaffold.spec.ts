@@ -365,6 +365,55 @@ test("masquerading adds and edits inline without popups on desktop and mobile", 
   expect(dialogs).toEqual([]); expect(backend.writes).toHaveLength(0);
 });
 
+test("General drop export fields stay simple and persist only a private token reference", async ({ page }, testInfo) => {
+  const backend = await mockBackend(page), uploads: unknown[] = [];
+  await page.route("**/proxy/services/drop-export/tokens", async route => {
+    uploads.push(route.request().postDataJSON());
+    await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ token_ref: "a".repeat(32) }) });
+  });
+  page.on("dialog", dialog => { throw new Error(`Unexpected dialog: ${dialog.message()}`); });
+  await connect(page); await navigate(page, "General");
+  const settings = page.getByRole("region", { name: "General settings", exact: true });
+  const names = await settings.locator(".setting-name").allTextContents();
+  const loggingIndex = names.findIndex(name => name.trim() === "Log firewall drops");
+  expect(names.slice(loggingIndex, loggingIndex + 3).map(name => name.trim())).toEqual([
+    "Log firewall drops", "Drop export URL", "Drop export token",
+  ]);
+  const url = settings.getByLabel("Drop export URL", { exact: true });
+  const token = settings.getByLabel("Drop export token", { exact: true });
+  await expect(token).toHaveAttribute("type", "password");
+  await url.fill("https://collector.example/v1/firewall/drops");
+  await token.fill("synthetic-private-token");
+  await settings.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(token).toHaveValue("");
+  await expect(settings.locator(".v-alert")).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(uploads).toEqual([{ token: "synthetic-private-token" }]);
+  expect(backend.writes).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("general-drop-export.png"), fullPage: true, animations: "disabled" });
+  await navigate(page, "SAVE");
+  await expect(page.getByRole("main")).toContainText("HTTP drop export");
+  await expect(page.getByRole("main")).not.toContainText("synthetic-private-token");
+  await page.getByRole("button", { name: "Commit & push", exact: true }).click();
+  await expect(page.getByRole("dialog")).toContainText("firewall.write");
+  await page.getByRole("button", { name: "Push changes", exact: true }).click();
+  await expect(page.getByRole("dialog").getByRole("button", { name: "Confirm changes", exact: true })).toBeEnabled();
+  expect(backend.writes[0]?.body).toMatchObject({ config: { firewall: {
+    drop_export: { url: "https://collector.example/v1/firewall/drops", token_ref: "a".repeat(32) },
+  } } });
+  expect(JSON.stringify(backend.writes)).not.toContain("synthetic-private-token");
+  await page.getByRole("dialog").getByRole("button", { name: "Confirm changes", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.reload(); await navigate(page, "General");
+  await expect(url).toHaveValue("https://collector.example/v1/firewall/drops");
+  await expect(token).toHaveValue("");
+  await url.fill("");
+  await settings.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(settings.getByLabel("Log firewall drops", { exact: true })).toBeChecked();
+  expect(uploads).toHaveLength(1);
+});
+
 test("cosmetic device domain stages and persists without adding a navbar identity", async ({ page }, testInfo) => {
   const initial = config();
   initial.system = { hostname: "fw-1", domain: `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.example.test`, timezone: "UTC" };

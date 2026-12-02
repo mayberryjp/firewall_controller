@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useControllerStore } from "@/stores/controller";
-import { cloneConfig, ipv6Conflicts, validateConfig } from "@/services/configuration";
-import { getTimezones } from "@/services/netcontrol";
-import { rpfModeSchema, type RpfMode } from "@/types/domain";
+import { cloneConfig, ipv6Conflicts, stableJson, validateConfig } from "@/services/configuration";
+import { getTimezones, uploadDropExportToken } from "@/services/netcontrol";
+import { dropExportTokenSchema, rpfModeSchema, type RpfMode } from "@/types/domain";
 
 const store = useControllerStore();
 const selectedConfig = computed(() => store.draft ?? store.state.data?.desired);
 const allowICMP = ref(true);
 const logDrops = ref(true);
+const dropExportUrl = ref(""), dropExportToken = ref(""), dropExportError = ref("");
+const saving = ref(false);
+let tokenUpload: AbortController | undefined, alive = true;
 const rpfMode = ref<RpfMode>("disabled");
 const rpfModes = [
   { title: "Disabled", value: "disabled" },
@@ -29,11 +32,15 @@ const knownTimezones = ref<string[]>([]);
 const timezonesLoading = ref(true), timezoneError = ref("");
 const timezoneItems = computed(() => timezone.value && !knownTimezones.value.includes(timezone.value) ? [timezone.value, ...knownTimezones.value] : knownTimezones.value);
 const error = ref("");
-const blocked = computed(() => Boolean(store.readOnlyReason) || !selectedConfig.value);
+const blocked = computed(() => Boolean(store.readOnlyReason) || !selectedConfig.value || saving.value);
 watch(() => selectedConfig.value?.firewall.allow_all_icmp, value => {
   if (value !== undefined) allowICMP.value = value;
 }, { immediate: true });
 watch(() => selectedConfig.value?.firewall.drop_logging_enabled, value => { logDrops.value = value !== false; }, { immediate: true });
+watch(() => selectedConfig.value?.firewall.drop_export?.url, value => { dropExportUrl.value = value ?? ""; }, { immediate: true });
+watch(() => store.sessionVersion, () => {
+  tokenUpload?.abort(); dropExportToken.value = ""; dropExportError.value = "";
+});
 watch(() => selectedConfig.value?.firewall.rpf_mode, value => { rpfMode.value = value ?? "disabled"; }, { immediate: true });
 watch(() => selectedConfig.value?.ipv6_enabled, value => { enableIPv6.value = value === true; }, { immediate: true });
 watch(selectedConfig, value => {
@@ -50,23 +57,54 @@ onMounted(async () => {
     if (!timezoneRequest.signal.aborted) timezoneError.value = failure instanceof Error ? failure.message : "Unable to load time zones.";
   } finally { timezonesLoading.value = false; }
 });
-onUnmounted(() => timezoneRequest.abort());
+onUnmounted(() => {
+  alive = false; timezoneRequest.abort(); tokenUpload?.abort(); dropExportToken.value = "";
+});
 
-function stage(): void {
-  error.value = "";
+async function stage(): Promise<void> {
+  error.value = ""; dropExportError.value = "";
   if (blocked.value || !selectedConfig.value) {
     error.value = store.readOnlyReason || "Committed configuration is unavailable.";
     return;
   }
+  const session = store.sessionVersion, revision = store.state.data?.revision;
+  const initial = stableJson(selectedConfig.value);
+  saving.value = true;
   try {
     const candidate = cloneConfig(selectedConfig.value);
     candidate.ipv6_enabled = enableIPv6.value;
+    candidate.firewall.drop_logging_enabled = logDrops.value;
+    const url = dropExportUrl.value.trim();
+    if (dropExportToken.value && !url) {
+      dropExportError.value = "Enter a drop export URL, or clear the token to leave export disabled.";
+      return;
+    }
+    if (url) {
+      if (!dropExportToken.value && !candidate.firewall.drop_export?.token_ref) {
+        dropExportError.value = "Enter a drop export token.";
+        return;
+      }
+      if (dropExportToken.value) {
+        const parsed = dropExportTokenSchema.safeParse(dropExportToken.value);
+        if (!parsed.success) {
+          dropExportError.value = parsed.error.issues.map(issue => issue.message).join(" ");
+          return;
+        }
+      }
+      candidate.firewall.drop_export = {
+        url, token_ref: candidate.firewall.drop_export?.token_ref ?? "0".repeat(32),
+      };
+    } else delete candidate.firewall.drop_export;
+    const exportIssues = validateConfig(candidate).filter(item => item.path.startsWith("firewall.drop_export"));
+    if (exportIssues.length) {
+      dropExportError.value = exportIssues.map(item => item.message).join(" ");
+      return;
+    }
     if (!enableIPv6.value) {
       const conflicts = ipv6Conflicts(candidate);
       if (conflicts.length) throw new Error(`Remove IPv6 settings before disabling IPv6: ${conflicts.join(", ")}.`);
     }
     candidate.firewall.allow_all_icmp = allowICMP.value;
-    candidate.firewall.drop_logging_enabled = logDrops.value;
     candidate.firewall.rpf_mode = rpfModeSchema.parse(rpfMode.value);
     if (dnsOverrideChanged.value) {
       candidate.dns ??= {};
@@ -83,9 +121,29 @@ function stage(): void {
     if (candidate.system || system.hostname || system.domain || system.timezone) candidate.system = system;
     const issues = validateConfig(candidate).filter(item => item.path.startsWith("system."));
     if (issues.length) throw new Error(issues.map(item => item.message).join(". "));
+    if (dropExportToken.value && candidate.firewall.drop_export) {
+      tokenUpload = new AbortController();
+      try {
+        const result = await uploadDropExportToken(dropExportToken.value, tokenUpload.signal);
+        if (!alive || tokenUpload.signal.aborted || store.sessionVersion !== session) return;
+        candidate.firewall.drop_export.token_ref = result.token_ref;
+      } catch (cause) {
+        if (alive && !tokenUpload.signal.aborted && store.sessionVersion === session) {
+          dropExportError.value = cause instanceof Error ? cause.message : "Unable to upload drop export token.";
+        }
+        return;
+      }
+      if (store.readOnlyReason || !store.connected || store.state.data?.revision !== revision ||
+          stableJson(selectedConfig.value) !== initial) {
+        dropExportError.value = "Configuration changed during token upload. Review the current settings before saving again.";
+        return;
+      }
+    }
     store.stage(candidate);
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : "Unable to save general settings";
+  } finally {
+    dropExportToken.value = ""; saving.value = false;
   }
 }
 </script>
@@ -319,6 +377,72 @@ function stage(): void {
             Record dropped packets for drop history and Discord alerts. Turning this off keeps
             existing history, firewall protection and rule counters, but new drops are not recorded.
             Turning it back on resumes future capture without backfilling missed drops.
+          </p>
+        </div>
+      </div>
+      <v-divider />
+      <div class="setting-row">
+        <label
+          for="general-drop-export-url"
+          class="setting-name"
+        >
+          Drop export URL
+        </label>
+        <div class="setting-control">
+          <v-text-field
+            id="general-drop-export-url"
+            v-model="dropExportUrl"
+            aria-describedby="general-drop-export-url-description"
+            placeholder="https://collector.example/v1/firewall/drops"
+            autocomplete="off"
+            :disabled="blocked"
+            density="compact"
+            hide-details
+            class="setting-field"
+          />
+          <p
+            id="general-drop-export-url-description"
+            class="setting-desc"
+          >
+            Optional receiver for new drops while logging is on. Use HTTPS; HTTP sends the token in plaintext.
+            Clear to disable export.
+          </p>
+        </div>
+      </div>
+      <v-divider />
+      <div class="setting-row">
+        <label
+          for="general-drop-export-token"
+          class="setting-name"
+        >
+          Drop export token
+        </label>
+        <div class="setting-control">
+          <v-text-field
+            id="general-drop-export-token"
+            v-model="dropExportToken"
+            type="password"
+            autocomplete="new-password"
+            aria-describedby="general-drop-export-token-description general-drop-export-error"
+            :placeholder="selectedConfig?.firewall.drop_export ? 'Leave blank to keep saved token' : 'Bearer token'"
+            :disabled="blocked"
+            density="compact"
+            hide-details
+            class="setting-field"
+          />
+          <p
+            id="general-drop-export-token-description"
+            class="setting-desc"
+          >
+            Leave blank to keep the saved token. Delivery is memory-only; outages or restarts may lose drops.
+          </p>
+          <p
+            v-if="dropExportError"
+            id="general-drop-export-error"
+            role="alert"
+            class="text-error text-body-2 mb-0"
+          >
+            {{ dropExportError }}
           </p>
         </div>
       </div>

@@ -201,6 +201,33 @@ describe("controller-proxied API boundary", () => {
     expect(decodeJson(String(captured?.data))).toEqual({ webhook_url: webhookUrl });
     expect(adapter).toHaveBeenCalledTimes(1);
   });
+  it("uploads a private drop export token separately from configuration", async () => {
+    const token = "synthetic-token._~+/=", token_ref = "a".repeat(32), signal = new AbortController().signal;
+    status = 201; body = encodeJson({ token_ref });
+    expect(await net.uploadDropExportToken(token, signal)).toEqual({ token_ref });
+    expect(captured).toMatchObject({ method: "post", url: "/services/drop-export/tokens", signal });
+    expect(decodeJson(String(captured?.data))).toEqual({ token });
+    expect(captured?.headers.get("Authorization")).toBe("Bearer registry-test-session");
+    expect(adapter).toHaveBeenCalledOnce();
+  });
+  it.each([400, 403, 409, 422, 503])("keeps drop export token HTTP %i failures secret-free without retries", async code => {
+    const token = "synthetic-private-token";
+    status = code; body = encodeJson({ error: `Invalid token ${token}` });
+    await expect(net.uploadDropExportToken(token)).rejects.toMatchObject({
+      status: code, message: expect.not.stringContaining(token),
+    });
+    expect(adapter).toHaveBeenCalledOnce();
+  });
+  it.each(["", "a".repeat(4097), "has space", "non-ascii-\u00e9", "line\nbreak"])("rejects invalid drop export tokens before upload", async token => {
+    await expect(net.uploadDropExportToken(token)).rejects.toThrow();
+    expect(adapter).not.toHaveBeenCalled();
+  });
+  it("accepts a maximum-length drop export token and rejects malformed references", async () => {
+    status = 201; body = encodeJson({ token_ref: "a".repeat(32) });
+    await net.uploadDropExportToken("a".repeat(4096));
+    body = encodeJson({ token_ref: "not-a-reference" });
+    await expect(net.uploadDropExportToken("synthetic-token")).rejects.toMatchObject({ incompatible: true });
+  });
   it.each([400, 403, 409, 422, 503])("keeps HTTP %i upload errors credential-free without retries", async code => {
     status = code; body = encodeJson({ error: `Invalid webhook ${webhookUrl}` });
     try { await net.uploadDiscordWebhook(webhookUrl); expect.fail("Expected upload failure"); }

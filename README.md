@@ -528,6 +528,19 @@ stops new history capture and Discord alerts, not firewall protection or rule
 counters; retained history remains readable with capture status `disabled`.
 Missed traffic is not backfilled, and already in-flight Discord deliveries may finish.
 
+Directly below it, **Drop export URL** and **Drop export token** configure an
+optional HTTP receiver for new drops using the normal Save/apply/confirm flow.
+Use a full URL ending in `/v1/firewall/drops`; prefer HTTPS because HTTP sends
+the bearer token in plaintext. Leave the token blank to keep its saved reference,
+or enter a replacement to rotate it. Tokens are uploaded privately and never
+stored in configuration drafts or exports. Clear the URL to disable export
+without disabling local capture; logging must remain on while export is configured.
+Delivery uses bounded memory queues, with no history replay or durable spool;
+outages and restarts can lose drops. This is separate from general syslog.
+Deploy the matching [December 2 backend](https://github.com/mayberryjp/firewall_backend/blob/main/docs/frontend-handoffs/2026-12-02.md)
+and provision the receiver before use. Back up the backend's private
+`<state>.drop-export` token files alongside configuration references.
+
 The final General Settings row, **IPv4 reverse-path filtering**, stages
 `firewall.rpf_mode`: **Disabled**, **Loose** or **Strict**, through the existing
 confirmed SAVE flow with `transactions.write` and `firewall.write`.
