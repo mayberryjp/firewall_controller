@@ -799,6 +799,25 @@ describe("provisional transaction safety", () => {
     expect(store.notice).toBeNull();
     expect(store.transactions.data?.[pending.id]?.status).toBe("committed");
   });
+  it("keeps a successful write busy until committed state reconciliation finishes", async () => {
+    const store = await connected(), candidate = config();
+    candidate.routes[0]!.metric = 42; store.stage(candidate);
+    const committed = { ...transaction("committed"), candidate };
+    vi.mocked(api.submitPackage).mockResolvedValue(committed);
+    vi.mocked(api.getTransactionStatus).mockResolvedValue(transactionSummary(committed));
+    let finish!: (value: ReturnType<typeof state>) => void;
+    vi.mocked(api.getState).mockResolvedValueOnce(state())
+      .mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const applying = store.apply(120, "");
+    await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+    expect(store.busy).toBe(true);
+    expect(store.draft).toEqual(candidate);
+    finish({ ...state(), revision: "2026.10.29.2", desired: candidate });
+    await applying;
+    expect(store.busy).toBe(false);
+    expect(store.submitted).toBeNull();
+    expect(store.draft).toBeNull();
+  });
   it("retains the candidate as an editable draft after verified rollback", async () => {
     const store = await connected(), candidate = config(); candidate.routes[0]!.metric = 2; store.stage(candidate);
     const rolledBack = transaction("rolled_back"); rolledBack.candidate = candidate;

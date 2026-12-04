@@ -447,6 +447,24 @@ describe("shared save safety", () => {
       await vi.advanceTimersByTimeAsync(10000); expect(read).toHaveBeenCalledOnce();
     } finally { wrapper.unmount(); vi.useRealTimers(); }
   });
+  it("finishes results navigation before closing and does not start duplicate navigation", async () => {
+    stageDraft();
+    const store = useControllerStore(), committed = transaction("committed");
+    let finish!: () => void;
+    push.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    vi.spyOn(store, "apply").mockResolvedValue(committed);
+    const wrapper = saveDialog();
+    try {
+      await wrapper.findAll("button").find(button => button.text() === "Push changes")!.trigger("click"); await flushPromises();
+      expect(push).toHaveBeenCalledExactlyOnceWith(`/config/commits/${committed.id}`);
+      expect(wrapper.emitted("update:modelValue")).toBeUndefined();
+      store.busy = true; await flushPromises();
+      store.busy = false; await flushPromises();
+      expect(push).toHaveBeenCalledTimes(1);
+      finish(); await flushPromises();
+      expect(wrapper.emitted("update:modelValue")).toContainEqual([false]);
+    } finally { wrapper.unmount(); }
+  });
   it("keeps an unsuccessful confirmation in the dialog without navigating to results", async () => {
     stageDraft();
     const pending = transaction(), store = useControllerStore();

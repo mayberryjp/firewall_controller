@@ -810,8 +810,9 @@ export const useControllerStore = defineStore("controller", () => {
         if (error instanceof ApiFailure && error.incompatible) transactions.incompatible = true;
       } else if (!id) submitted.value = null;
     } finally {
-      busy.value = false;
-      if (connected.value) await refresh();
+      try {
+        if (session === epoch && connected.value) await refresh();
+      } finally { busy.value = false; }
     }
     return result;
   }

@@ -18,7 +18,7 @@ const pushed = ref<Transaction | null>(null);
 const current = computed(() => pushed.value ? store.transactions.data?.[pushed.value.id] ?? pushed.value : null);
 const monitorFailure = computed(() => Boolean(error.value || current.value?.error) &&
   (current.value?.candidate ?? store.draft)?.gateway_monitors.some(monitor => monitor.enabled));
-let timer: ReturnType<typeof setTimeout> | undefined, generation = 0, failures = 0;
+let timer: ReturnType<typeof setTimeout> | undefined, generation = 0, failures = 0, closing = false;
 function stopReading(): void { generation++; clearTimeout(timer); }
 function scheduleRead(): void {
   clearTimeout(timer);
@@ -41,8 +41,8 @@ watch(open, value => {
   error.value = ""; pushed.value = null;
   confirmationSeconds.value = props.seconds; saveDescription.value = props.description;
 }, { immediate: true });
-watch([open, () => current.value?.status, () => store.busy], () => {
-  if (open.value && current.value?.status === "committed" && !store.busy) void close();
+watch([open, () => current.value?.status, () => store.busy, () => store.submitted], () => {
+  if (open.value && current.value?.status === "committed" && !store.busy && !store.submitted) void close();
 });
 async function apply(): Promise<void> {
   if (submitting.value || !store.canApply || store.editorDirty) return;
@@ -56,8 +56,13 @@ async function apply(): Promise<void> {
   finally { submitting.value = false; }
 }
 async function close(): Promise<void> {
-  open.value = false;
-  if (current.value) await router.push(`/config/commits/${encodeURIComponent(current.value.id)}`);
+  if (closing) return;
+  closing = true;
+  try {
+    if (current.value) await router.push(`/config/commits/${encodeURIComponent(current.value.id)}`);
+    open.value = false;
+  } catch (failure) { error.value = failure instanceof Error ? failure.message : "Unable to open commit results"; }
+  finally { closing = false; }
 }
 </script>
 
