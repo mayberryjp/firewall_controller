@@ -1,3 +1,4 @@
+import { activeTransactionPage } from "../fixtures";
 import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,13 +11,13 @@ import { cloneConfig } from "@/services/configuration";
 import { config, runtime, state, transaction } from "../fixtures";
 
 vi.mock("@/services/netcontrol", () => ({
-  getState: vi.fn(), getRuntime: vi.fn(), getTransactions: vi.fn(),
+  getState: vi.fn(), getRuntime: vi.fn(), getActiveTransactions: vi.fn(),
 }));
 beforeEach(() => {
   setActivePinia(createPinia()); vi.resetAllMocks();
   vi.mocked(api.getState).mockResolvedValue(state());
   vi.mocked(api.getRuntime).mockResolvedValue(runtime());
-  vi.mocked(api.getTransactions).mockResolvedValue({});
+  vi.mocked(api.getActiveTransactions).mockResolvedValue(activeTransactionPage({}));
   const store = useControllerStore();
   store.connected = true; store.state.data = state(); store.state.stale = false;
   store.state.lastSuccess = Date.now();
@@ -62,7 +63,7 @@ describe("commit and push checks", () => {
     expect(wrapper.text()).not.toContain("Import configuration");
     await button(wrapper, "Commit & push").trigger("click"); await flushPromises();
     expect(api.getState).toHaveBeenCalledOnce();
-    expect(api.getTransactions).not.toHaveBeenCalled();
+    expect(api.getActiveTransactions).not.toHaveBeenCalled();
     expect(wrapper.findComponent(ApplyConfigurationDialog).props("modelValue")).toBe(true);
     expect(wrapper.find('[role="status"]').exists()).toBe(false);
     expect(store.draft).toEqual(draft); expect(store.baseline).toEqual(baseline);
@@ -78,13 +79,13 @@ describe("commit and push checks", () => {
   });
   it("allows push review despite drift and unavailable diagnostic endpoints", async () => {
     vi.mocked(api.getState).mockResolvedValue({ ...state(), drift: true });
-    vi.mocked(api.getTransactions).mockRejectedValue(new Error("Transactions unavailable"));
+    vi.mocked(api.getActiveTransactions).mockRejectedValue(new Error("Transactions unavailable"));
     vi.mocked(api.getRuntime).mockRejectedValue(new Error("Runtime unavailable"));
     const wrapper = review();
     await button(wrapper, "Commit & push").trigger("click"); await flushPromises();
     expect(wrapper.find('[role="status"]').exists()).toBe(false);
     expect(wrapper.findComponent(ApplyConfigurationDialog).props("modelValue")).toBe(true);
-    expect(api.getTransactions).not.toHaveBeenCalled();
+    expect(api.getActiveTransactions).not.toHaveBeenCalled();
     expect(api.getRuntime).not.toHaveBeenCalled();
   });
   it("leaves transaction acceptance to the backend rather than locking configuration review", async () => {

@@ -399,11 +399,21 @@ export const transactionSchema = z.object({
   committed_by: optionalText, restored_from_revision: revisionSchema.optional(),
   kernel_before: kernelSchema.optional(), kernel_after: kernelSchema.optional(),
 }).strict();
-export const transactionsSchema = z.record(transactionSchema).nullable().transform(value => value ?? {}).superRefine((value, context) => {
-  for (const [key, transaction] of Object.entries(value)) {
-    if (key !== transaction.id) context.addIssue({ code: z.ZodIssueCode.custom, path: [key, "id"], message: "Transaction map key does not match ID" });
-  }
-});
+export const transactionSummarySchema = z.object({
+  id: z.string(), actor: z.string(),
+  status: z.enum(["applying", "applying_local", "pending_confirmation", "committed", "rolling_back", "rolled_back", "recovery_failed"]),
+  base_revision: revisionSchema, committed_revision: revisionSchema.nullable(),
+  confirmation_deadline: timestamp.nullable(), description: z.string(),
+  submitted_at: timestamp, committed_at: timestamp.nullable(), committed_by: z.string(),
+  restored_from_revision: revisionSchema.nullable(), has_error: z.boolean(),
+}).strict();
+export const transactionPageSchema = z.object({
+  transactions: z.array(transactionSummarySchema), next_cursor: z.string().nullable(),
+}).strict();
+export const transactionsSchema = transactionPageSchema;
+export const activeTransactionsSchema = z.object({ transactions: z.array(transactionSummarySchema).max(1) }).strict();
+export type TransactionSummary = z.infer<typeof transactionSummarySchema>;
+export type TransactionPage = z.infer<typeof transactionPageSchema>;
 export const processHealthSchema = z.object({
   status: z.string(), healthy: z.boolean().nullable(), collected_at: timestamp.nullable(),
   stale: z.boolean(), runtime_available: z.boolean().optional(),

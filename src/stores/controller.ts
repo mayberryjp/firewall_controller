@@ -4,7 +4,7 @@ import { ApiFailure, onMutationCheck, onUnauthorized, setApiDevice } from "@/ser
 import * as api from "@/services/netcontrol";
 import {
   configSchema, knownStatuses, terminal, adoptVlanRequestSchema, type AdoptVlanRequest, type AdoptVlanResponse,
-  type Config, type StateView, type RuntimeState, type Transaction, type PlatformStatus,
+  type Config, type StateView, type RuntimeState, type Transaction, type TransactionSummary, type TransactionPage, type PlatformStatus,
   type Statistics, type Revision, type RevisionMetadata, type GatewayStatisticsPage, type RepairService, type UpgradeStatus,
   type BGPStatus, type BGPRoutes, type BGPAdvertisedRoutes, type VnStatReporting, type DiscoveredInterface,
 } from "@/types/domain";
@@ -133,6 +133,9 @@ export const useControllerStore = defineStore("controller", () => {
     } : null;
   });
   const transactions = dataset<Record<string, Transaction>>(), statistics = dataset<Statistics>();
+  const transactionHistory = dataset<TransactionPage>();
+  const transactionHistoryGeneration = ref(0);
+  const transactionSummaries = new Map<string, TransactionSummary>();
   const gatewayStatistics = dataset<GatewayStatisticsPage>();
   const hostHealth = dataset<HostHealth>(), mqttStatus = dataset<z.infer<typeof mqttStatusSchema>>();
   const vnstatReporting = dataset<VnStatReporting>();
@@ -184,7 +187,7 @@ export const useControllerStore = defineStore("controller", () => {
   const queryAborts = new WeakMap<object, AbortController>();
   const revisionCache = new Map<string, Revision>();
   const detailReads = new Map<string, Promise<Transaction | null>>();
-  const allDatasets = [state, runtime, kernelCatalog, kernelTunables, platform, linkDiagnostics, pathTests, pathInterfaces, bgpStatus, bgpRoutes, bgpAdvertisedRoutes, udpRelayStatus, transactions, statistics, gatewayStatistics, hostHealth, mqttStatus, vnstatReporting, dynamicDnsStatus, mdnsStatus, revisions, revisionDetail, comparisonRevision, upgrade];
+  const allDatasets = [state, runtime, kernelCatalog, kernelTunables, platform, linkDiagnostics, pathTests, pathInterfaces, bgpStatus, bgpRoutes, bgpAdvertisedRoutes, udpRelayStatus, transactions, transactionHistory, statistics, gatewayStatistics, hostHealth, mqttStatus, vnstatReporting, dynamicDnsStatus, mdnsStatus, revisions, revisionDetail, comparisonRevision, upgrade];
   const upgradeActive = computed(() => Boolean(upgrade.data?.job && !["succeeded", "failed", "rolled_back"].includes(upgrade.data.job.status)));
   const upgradeBlockedReason = computed(() => {
     if (upgradeUncertain.value) return "Upgrade submission outcome is unconfirmed. Do not resubmit; reconnect and inspect the upgrade job.";
@@ -581,9 +584,58 @@ export const useControllerStore = defineStore("controller", () => {
     } finally { if (session === epoch) upgradePending.value = false; }
   }
   async function refreshTransactions(): Promise<void> {
-    await load(transactions, api.getTransactions);
-    if (uncertain.value?.id && connected.value) await readTransaction(uncertain.value.id);
+    await load(transactions, async signal => {
+      const unknown = uncertain.value;
+      const active = await api.getActiveTransactions(signal);
+      const records = { ...transactions.data };
+      const summaries = new Map(active.transactions.map(item => [item.id, item]));
+      const knownIDs = new Set([
+        ...Object.values(records).filter(item => !terminal(item)).map(item => item.id),
+        ...(submitted.value?.id ? [submitted.value.id] : []),
+        ...(uncertain.value?.id ? [uncertain.value.id] : []),
+      ]);
+      for (const id of knownIDs) {
+        if (!summaries.has(id)) summaries.set(id, await api.getTransactionStatus(id, signal));
+      }
+      if (unknown && !unknown.id) {
+        let cursor: string | undefined;
+        do {
+          const page = await api.getTransactionPage({ limit: 100, ...(cursor ? { cursor } : {}),
+            ...(unknown.base ? { q: unknown.base } : {}) }, signal);
+          for (const item of page.transactions) {
+            if (!unknown.priorIDs.includes(item.id) &&
+                (unknown.base === null || item.base_revision === unknown.base)) summaries.set(item.id, item);
+          }
+          cursor = page.next_cursor ?? undefined;
+        } while (cursor);
+      }
+      for (const summary of summaries.values()) {
+        records[summary.id] = await mergeTransactionSummary(summary, records[summary.id], signal);
+      }
+      if (signal.aborted) throw new DOMException("Read cancelled", "AbortError");
+      for (const summary of summaries.values()) {
+        const previous = transactionSummaries.get(summary.id);
+        if (!previous || stableJson(previous) !== stableJson(summary)) transactionHistoryGeneration.value++;
+        transactionSummaries.set(summary.id, summary);
+      }
+      return records;
+    });
+    const known = uncertain.value?.id ? transactions.data?.[uncertain.value.id] : undefined;
+    if (!transactions.stale && known && terminal(known)) uncertain.value = null;
     await settleSubmitted();
+  }
+  async function mergeTransactionSummary(summary: TransactionSummary, detail: Transaction | undefined, signal?: AbortSignal): Promise<Transaction> {
+    if (!detail || (summary.has_error && (!detail.error || detail.status !== summary.status))) {
+      return api.getTransaction(summary.id, signal);
+    }
+    const { has_error, restored_from_revision, ...metadata } = summary;
+    return { ...detail, ...metadata, restored_from_revision: restored_from_revision ?? undefined,
+      error: has_error ? detail.error : undefined };
+  }
+  async function refreshTransactionHistory(query: { cursor?: string; status?: string; q?: string } = {}): Promise<void> {
+    queryAborts.get(transactionHistory)?.abort();
+    flights.delete(transactionHistory);
+    await load(transactionHistory, signal => api.getTransactionPage({ limit: 20, ...query }, signal));
   }
   const refreshStatistics = () => load(statistics, api.getStatistics);
   const refreshGatewayStatistics = () => load(gatewayStatistics, api.getGatewayStatistics);
@@ -606,10 +658,11 @@ export const useControllerStore = defineStore("controller", () => {
     catch (error) { authError.value = error instanceof Error ? error.message : "Invalid saved firewall"; return false; }
     connecting.value = true; authError.value = null;
     invalidateReads();
+    transactions.data = null; transactionHistory.data = null; transactionSummaries.clear();
     platform.data = null; platformUnsupported.value = false; linkDiagnostics.data = null;
     bgpStatus.data = null; bgpRoutes.data = null; bgpUnsupported.value = false;
     hostHealth.data = null; mqttStatus.data = null; mdnsStatus.data = null; vnstatReporting.data = null;
-    await load(transactions, api.getTransactions);
+    await refreshTransactions();
     if (transactions.stale) {
       await refreshState();
       if (state.stale) {
@@ -633,6 +686,7 @@ export const useControllerStore = defineStore("controller", () => {
     uncertain.value = null; actionError.value = null; notice.value = null; authError.value = null; ignoredFields.value = [];
     nextRevision.value = undefined; currentRevisionID.value = ""; editorDirty.value = false;
     revisionCache.clear();
+    transactionSummaries.clear();
     upgradePending.value = false; upgradeUncertain.value = false; upgradeNeedsRefresh.value = false;
     acceptedUpgradeID.value = ""; requestedUpgradeVersion.value = ""; previousUpgradeID.value = ""; upgradeNotice.value = "";
   }
@@ -702,6 +756,20 @@ export const useControllerStore = defineStore("controller", () => {
       return transaction;
     } catch (error) { if (session === epoch) actionError.value = message(error); return null; }
   }
+  async function readTransactionStatus(id: string): Promise<Transaction | null> {
+    const session = epoch;
+    try {
+      const summary = await api.getTransactionStatus(id);
+      const transaction = await mergeTransactionSummary(summary, transactions.data?.[id]);
+      if (session !== epoch || !connected.value) return null;
+      transactions.data = { ...transactions.data, [id]: transaction };
+      if (stableJson(transactionSummaries.get(id)) !== stableJson(summary)) transactionHistoryGeneration.value++;
+      transactionSummaries.set(id, summary);
+      if (uncertain.value?.id === id && terminal(transaction)) uncertain.value = null;
+      await settleSubmitted();
+      return transaction;
+    } catch (error) { if (session === epoch) actionError.value = message(error); return null; }
+  }
   async function mutate(operation: string, action: () => Promise<Transaction | RuntimeState>, id?: string): Promise<Transaction | null> {
     if (vlanAdoptionWriteBlockedReason.value) throw new Error(vlanAdoptionWriteBlockedReason.value);
     if (pathTestWriteBlockedReason.value) throw new Error(pathTestWriteBlockedReason.value);
@@ -716,6 +784,7 @@ export const useControllerStore = defineStore("controller", () => {
       const response = await action();
       if (session !== epoch || !connected.value) return null;
       if ("status" in response) {
+        transactionHistoryGeneration.value++;
         result = response;
         transactions.data = { ...transactions.data, [response.id]: response };
         if (submitted.value && !submitted.value.id) submitted.value.id = response.id;
@@ -730,6 +799,7 @@ export const useControllerStore = defineStore("controller", () => {
       if (session !== epoch || !connected.value) return null;
       actionError.value = message(error);
       if (error instanceof ApiFailure && error.transaction) {
+        transactionHistoryGeneration.value++;
         const transaction = error.transaction;
         transactions.data = { ...transactions.data, [transaction.id]: transaction };
         if (submitted.value && !submitted.value.id) submitted.value.id = transaction.id;
@@ -871,7 +941,7 @@ export const useControllerStore = defineStore("controller", () => {
     bgpAdvertisedRoutes, bgpAdvertisedRoutesCurrent, bgpRouteDirection, refreshBGPAdvertisedRoutes,
     restartProcess, restartPending, restartReconnecting, restartNotice, restartError,
     platform, platformUnsupported, healthStatus, refreshPlatformStatus,
-    connected, connecting, authError, state, runtime, transactions, statistics, gatewayStatistics, hostHealth, mqttStatus, revisions, revisionDetail,
+    connected, connecting, authError, state, runtime, transactions, transactionHistory, transactionHistoryGeneration, statistics, gatewayStatistics, hostHealth, mqttStatus, revisions, revisionDetail,
     nextRevision, comparisonRevision, draft, baseline, baseRevision, submitted, busy, actionError, notice, ignoredFields, uncertain, editorDirty,
     monitoring, gatewayMonitoring, activeTransactions, unknownStatus, incompatible, draftStale, diff, validation, freshState,
     canApply, applyBlockedReason, sortedTransactions, readOnlyReason, readOnlyNotice, ipv6Enabled,
@@ -882,6 +952,6 @@ export const useControllerStore = defineStore("controller", () => {
     refreshHostHealth, refreshMqttStatus, dynamicDnsStatus, refreshDynamicDnsStatus, mdnsStatus, mdnsStatusCurrent, refreshMDNSStatus,
     vnstatReporting, refreshVnStatReporting,
     refreshRevisions, loadRevision, compareRevision, clearComparison, stage, discardDraft, restartDraft, apply, lifecycle, restore, reconcile,
-    readTransaction, resolveUncertainty, deleteFirewallHostsAndRules, firewallDeletionBlockedReason, firewallDeletionNotice,
+    readTransaction, readTransactionStatus, refreshTransactionHistory, resolveUncertainty, deleteFirewallHostsAndRules, firewallDeletionBlockedReason, firewallDeletionNotice,
   };
 });

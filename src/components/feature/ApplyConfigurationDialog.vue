@@ -27,7 +27,7 @@ function scheduleRead(): void {
   timer = setTimeout(async () => {
     if (version !== generation) return;
     if (store.busy || document.visibilityState === "hidden") { scheduleRead(); return; }
-    const result = await store.readTransaction(id);
+    const result = await store.readTransactionStatus(id);
     if (version !== generation) return;
     if (result) { pushed.value = result; error.value = ""; failures = 0; }
     else { error.value = store.actionError || "Unable to check push status"; failures++; }

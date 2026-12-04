@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { config, runtime, state, transaction } from "../fixtures";
+import { config, runtime, state, transaction, transactionSummary } from "../fixtures";
 import { mockBackend } from "./mockBackend";
 
 async function connect(page: Page) {
@@ -54,7 +54,8 @@ test("console takeover transactions have no remote controls and receipts remain 
   const backend = await mockBackend(page);
   const local = { ...transaction("applying_local"), confirmation_deadline: null };
   await page.route("**/proxy/state", route => route.fulfill({ json: { ...state(), active_transaction: local } }));
-  await page.route("**/proxy/transactions", route => route.fulfill({ json: { [local.id]: local } }));
+  await page.route("**/proxy/transactions?*", route => route.fulfill({ json: { transactions: [transactionSummary(local)], next_cursor: null } }));
+  await page.route("**/proxy/transactions/active", route => route.fulfill({ json: { transactions: [transactionSummary(local)] } }));
   await page.route("**/proxy/transactions/tx-test", route => route.fulfill({ json: local }));
   await page.route("**/proxy/runtime", route => route.fulfill({ json: {
     ...runtime(), host_takeover: {

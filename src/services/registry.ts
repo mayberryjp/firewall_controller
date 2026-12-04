@@ -35,6 +35,10 @@ export interface RegistryDeviceInput {
 }
 
 const sessionToken = ref("");
+const accessChangeListeners = new Set<() => void>();
+export function onRegistryAccessChange(callback: () => void): void {
+  accessChangeListeners.add(callback);
+}
 export const registryDeviceStorageKey = `firewall-controller:${registryApiBaseUrl}:device`;
 
 export function getRememberedRegistryDevice(): string {
@@ -73,10 +77,13 @@ export function getRegistrySessionToken(): string {
 }
 
 export function setRegistrySessionToken(value: string): void {
+  if (value !== sessionToken.value) accessChangeListeners.forEach(callback => callback());
   sessionToken.value = value;
 }
 
 async function call<T>(method: "GET" | "POST", path: string, schema: z.ZodType<T>, body?: unknown, authenticated = true, durableSession = false): Promise<T> {
+  const changesAccess = method === "POST" && (path === "/session/logout" || /^\/devices(?:\/|$)/.test(path));
+  if (changesAccess) accessChangeListeners.forEach(callback => callback());
   try {
     const response = await registry.request<unknown>({
       method,
@@ -99,6 +106,8 @@ async function call<T>(method: "GET" | "POST", path: string, schema: z.ZodType<T
       throw new RegistryFailure(message, error.response?.status);
     }
     throw error;
+  } finally {
+    if (changesAccess) accessChangeListeners.forEach(callback => callback());
   }
 }
 

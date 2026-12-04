@@ -1,3 +1,4 @@
+import { activeTransactionPage } from "../fixtures";
 import { mount, flushPromises, type DOMWrapper } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { createMemoryHistory, createRouter } from "vue-router";
@@ -969,7 +970,7 @@ describe("October 17 frontend workflows", () => {
     const store = useControllerStore(), draft = config(); draft.routes[0]!.metric = 42; store.stage(draft);
     const before = JSON.stringify(store.draft), sample = connections();
     vi.spyOn(api, "getConnections").mockResolvedValue(sample);
-    vi.spyOn(api, "getState").mockResolvedValue(state()); vi.spyOn(api, "getTransactions").mockResolvedValue({});
+    vi.spyOn(api, "getState").mockResolvedValue(state()); vi.spyOn(api, "getActiveTransactions").mockResolvedValue(activeTransactionPage({}));
     const remove = vi.spyOn(api, "deleteConnection").mockResolvedValue({ status: "deleted", scope: sample.sample.scope });
     const flush = vi.spyOn(api, "deleteAllConnections").mockResolvedValue({ status: "flushed", scope: sample.sample.scope });
     const wrapper = await render(ConnectionsView, "/connections");
@@ -999,7 +1000,7 @@ describe("October 17 frontend workflows", () => {
   it.each([404, 504])("refreshes after connection deletion HTTP %s without destructive retries", async status => {
     const sample = connections(), store = useControllerStore();
     const read = vi.spyOn(api, "getConnections").mockResolvedValue(sample);
-    vi.spyOn(api, "getState").mockResolvedValue(state()); vi.spyOn(api, "getTransactions").mockResolvedValue({});
+    vi.spyOn(api, "getState").mockResolvedValue(state()); vi.spyOn(api, "getActiveTransactions").mockResolvedValue(activeTransactionPage({}));
     const remove = vi.spyOn(api, "deleteConnection").mockRejectedValue(new ApiFailure("rejected", status, undefined, status === 504));
     const wrapper = await render(ConnectionsView, "/connections");
     try {
@@ -1015,7 +1016,7 @@ describe("October 17 frontend workflows", () => {
     store.state.stale = false;
     vi.spyOn(api, "getState").mockResolvedValue(state());
     const available = { enabled: true, repository: "operator/appliance", job: null, last_successful_version: null };
-    vi.mocked(api.getSystemUpgrade).mockResolvedValue(available); vi.spyOn(api, "getTransactions").mockResolvedValue({});
+    vi.mocked(api.getSystemUpgrade).mockResolvedValue(available); vi.spyOn(api, "getActiveTransactions").mockResolvedValue(activeTransactionPage({}));
     const install = vi.spyOn(api, "startSystemUpgrade").mockResolvedValue({ id: "upgrade-1", version: "2026.10.29.2", status: "queued", created_at: "2026-10-24T00:00:00Z", updated_at: "2026-10-24T00:00:00Z", error: null, last_successful_version: null });
     const wrapper = await render(SystemUpgrade, "/services/maintenance");
     try {

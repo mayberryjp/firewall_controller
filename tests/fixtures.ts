@@ -1,5 +1,19 @@
-import type { Config, StateView, Transaction, RuntimeState, Statistics, ExplicitGatewayMonitor, GatewayStatistics, ConnectionsPage, MDNSStatus, PlatformStatus, SoftwareMetadata, VnStatReporting, WireGuardDNS, MqttStatus, SystemStatus } from "@/types/domain";
+import type { Config, StateView, Transaction, TransactionSummary, RuntimeState, Statistics, ExplicitGatewayMonitor, GatewayStatistics, ConnectionsPage, MDNSStatus, PlatformStatus, SoftwareMetadata, VnStatReporting, WireGuardDNS, MqttStatus, SystemStatus } from "@/types/domain";
 import type { HostHealth } from "../src/services/hostHealth";
+import { transactionSummarySchema } from "@/types/domain";
+export function transactionSummary(record: Transaction = transaction()): TransactionSummary {
+  return transactionSummarySchema.parse({
+    id: record.id, actor: record.actor, status: record.status,
+    base_revision: record.base_revision, committed_revision: record.committed_revision,
+    confirmation_deadline: record.confirmation_deadline, description: record.description ?? "",
+    submitted_at: record.submitted_at, committed_at: record.committed_at,
+    committed_by: record.committed_by ?? "", restored_from_revision: record.restored_from_revision ?? null,
+    has_error: Boolean(record.error),
+  });
+}
+export function activeTransactionPage(records: Record<string, Transaction> = {}) {
+  return { transactions: Object.values(records).map(transactionSummary) };
+}
 export function systemStatus(currentTime = "2026-11-19T08:58:31.123456789Z"): SystemStatus {
   return {
     current_time: currentTime,

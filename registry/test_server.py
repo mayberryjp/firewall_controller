@@ -1,3 +1,4 @@
+import gzip
 import json
 import tempfile
 import threading
@@ -47,7 +48,7 @@ class FakeFirewallHandler(BaseHTTPRequestHandler):
 
 class RegistryHTTPTests(unittest.TestCase):
     def setUp(self):
-        self.tempdir = tempfile.TemporaryDirectory()
+        self.tempdir = tempfile.TemporaryDirectory(dir=Path(__file__).parent)
         self.database_path = str(Path(self.tempdir.name) / "registry.sqlite3")
         self.encryption_key = Fernet.generate_key().decode("ascii")
         self.registry = DeviceRegistry(
@@ -85,6 +86,10 @@ class RegistryHTTPTests(unittest.TestCase):
         self.connection.request(method, path, body, request_headers)
         response = self.connection.getresponse()
         payload = response.read()
+        if response.getheader("Content-Length") is not None:
+            self.assertEqual(int(response.getheader("Content-Length")), len(payload))
+        if response.getheader("Content-Encoding") == "gzip":
+            payload = gzip.decompress(payload)
         return response, json.loads(payload) if payload else None
 
     def login(self):
@@ -99,13 +104,13 @@ class RegistryHTTPTests(unittest.TestCase):
             headers={
                 "Origin": "https://dashboard.example",
                 "Access-Control-Request-Method": "POST",
-                "Access-Control-Request-Headers": "authorization,content-type",
+                "Access-Control-Request-Headers": "authorization,content-type,if-none-match",
             },
         )
         self.assertEqual(response.status, 204)
         self.assertEqual(response.getheader("Access-Control-Allow-Origin"), "*")
         self.assertEqual(response.getheader("Access-Control-Allow-Methods"), "GET, POST, DELETE, OPTIONS")
-        self.assertEqual(response.getheader("Access-Control-Allow-Headers"), "Authorization, Content-Type")
+        self.assertEqual(response.getheader("Access-Control-Allow-Headers"), "Authorization, Content-Type, If-None-Match")
         self.assertIsNone(response.getheader("Access-Control-Allow-Credentials"))
 
     def test_overview_layout_requires_auth_and_persists_across_registry_instances(self):
@@ -249,6 +254,163 @@ class RegistryHTTPTests(unittest.TestCase):
                 self.assertEqual(FakeFirewallHandler.requests[-1][0], f"/api/v1{endpoint}")
                 self.assertEqual(FakeFirewallHandler.requests[-1][2], b"")
         self.assertEqual(len(FakeFirewallHandler.requests), 2)
+
+    def test_proxy_private_conditional_gzip_redacts_and_binds_validators(self):
+        token = self.login()
+        _, created = self.request("POST", "/api/v1/devices", {
+            "name": "Compact reads", "address": f"http://127.0.0.1:{self.firewall.server_port}",
+            "credential": "device-key",
+        }, token)
+        endpoint = f'/api/v1/devices/{created["device"]["id"]}/proxy/transactions'
+        seen = []
+        upstream_etag = 'W/"device-key-version-1"'
+        value = {"echo": "Bearer device-key", "padding": "x" * 2048}
+        upstream_status = 200
+        send_cache_headers = True
+
+        def compact(handler):
+            seen.append(dict(handler.headers))
+            conditional = upstream_status == 200 and handler.headers.get("If-None-Match") == upstream_etag
+            body = gzip.compress(json.dumps(value).encode(), mtime=0)
+            handler.send_response(304 if conditional else upstream_status)
+            if not conditional:
+                handler.send_header("ETag", upstream_etag)
+                if send_cache_headers:
+                    handler.send_header("Cache-Control", "private, no-cache")
+                    handler.send_header("Vary", "Accept-Encoding, Accept")
+                handler.send_header("Content-Type", "application/json")
+                handler.send_header("Content-Encoding", "gzip")
+                handler.send_header("Content-Length", str(len(body)))
+            handler.end_headers()
+            if not conditional:
+                handler.wfile.write(body)
+
+        with patch.object(FakeFirewallHandler, "do_GET", compact):
+            response, payload = self.request("GET", endpoint, token=token, headers={"Accept-Encoding": "gzip"})
+            self.assertEqual(payload["echo"], "Bearer [redacted]")
+            self.assertEqual(response.getheader("Content-Encoding"), "gzip")
+            self.assertEqual(seen[-1]["Accept-Encoding"], "gzip")
+            etag = response.getheader("ETag")
+            self.assertTrue(etag.startswith('W/"registry-'))
+            self.assertNotIn("device-key", str(response.getheaders()))
+            self.assertEqual(response.getheader("Cache-Control"), "private, no-cache")
+            self.assertIn("Accept", response.getheader("Vary"))
+            self.assertIn("ETag", response.getheader("Access-Control-Expose-Headers"))
+            response, payload = self.request("GET", endpoint, token=token, headers={
+                "Accept-Encoding": "identity", "If-None-Match": etag,
+            })
+            self.assertEqual(response.status, 304)
+            self.assertIsNone(payload)
+            self.assertEqual(response.getheader("ETag"), etag)
+            self.assertEqual(seen[-1]["If-None-Match"], upstream_etag)
+            self.assertIsNone(response.getheader("Content-Length"))
+            self.assertIsNone(response.getheader("Content-Encoding"))
+            self.assertEqual(response.getheader("Cache-Control"), "private, no-cache")
+            self.assertIn("Accept-Encoding", response.getheader("Vary"))
+            response, _ = self.request("GET", endpoint, token=token, headers={"If-None-Match": etag[2:]})
+            self.assertEqual(response.status, 304)
+            self.assertEqual(response.getheader("ETag"), etag)
+            upstream_etag = 'W/"device-key-version-2"'
+            value["padding"] = "changed"
+            response, changed = self.request("GET", endpoint, token=token, headers={
+                "If-None-Match": etag, "Accept-Encoding": "gzip",
+            })
+            self.assertEqual(response.status, 200)
+            self.assertEqual(changed["padding"], "changed")
+            self.assertIsNone(response.getheader("Content-Encoding"))
+            self.assertNotEqual(response.getheader("ETag"), etag)
+            send_cache_headers = False
+            response, _ = self.request("GET", endpoint, token=token, headers={"If-None-Match": etag})
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.getheader("Cache-Control"), "no-store")
+            self.assertEqual(response.getheader("Vary"), "Accept-Encoding")
+            self.assertIsNone(response.getheader("ETag"))
+            send_cache_headers = True
+            for upstream_status in (401, 403, 404, 503):
+                response, _ = self.request("GET", endpoint, token=token, headers={"If-None-Match": etag})
+                self.assertEqual(response.status, upstream_status)
+                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                self.assertIsNone(response.getheader("ETag"))
+            upstream_status = 200
+            for path, validator in ((endpoint + "?limit=1", etag), (endpoint, upstream_etag),
+                                    (endpoint, etag[:-3] + 'xxx"')):
+                response, _ = self.request("GET", path, token=token, headers={"If-None-Match": validator})
+                self.assertEqual(response.status, 200)
+                self.assertNotIn("If-None-Match", seen[-1])
+            other_token = self.login()
+            response, _ = self.request("GET", endpoint, token=other_token, headers={"If-None-Match": etag})
+            self.assertEqual(response.status, 200)
+            self.assertNotIn("If-None-Match", seen[-1])
+            response, _ = self.request("GET", endpoint, headers={"If-None-Match": etag})
+            self.assertEqual(response.status, 401)
+            self.assertEqual(response.getheader("Cache-Control"), "no-store")
+            self.assertIsNone(response.getheader("ETag"))
+            self.request("POST", f'/api/v1/devices/{created["device"]["id"]}/update', {
+                "name": "Compact reads", "address": f"http://127.0.0.1:{self.firewall.server_port}",
+                "credential": "rotated-key",
+            }, token)
+            response, _ = self.request("GET", endpoint, token=token, headers={"If-None-Match": etag})
+            self.assertEqual(response.status, 200)
+            self.assertNotIn("If-None-Match", seen[-1])
+
+    def test_proxy_errors_no_store_and_encoding_negotiation(self):
+        token = self.login()
+        _, created = self.request("POST", "/api/v1/devices", {
+            "name": "Compact reads", "address": f"http://127.0.0.1:{self.firewall.server_port}",
+            "credential": "device-key",
+        }, token)
+        endpoint = f'/api/v1/devices/{created["device"]["id"]}/proxy/statistics/vnstat'
+        status, cache, encoding = 200, "no-store", "gzip"
+        corrupt_gzip = False
+
+        def upstream(handler):
+            body = json.dumps({"echo": "device-key", "padding": "x" * 2048}).encode()
+            if encoding == "gzip" and not corrupt_gzip:
+                body = gzip.compress(body)
+            handler.send_response(status)
+            handler.send_header("Content-Type", "application/json")
+            handler.send_header("Cache-Control", cache)
+            handler.send_header("ETag", 'W/"upstream"')
+            handler.send_header("Content-Encoding", encoding)
+            handler.send_header("Content-Length", str(len(body)))
+            handler.end_headers()
+            handler.wfile.write(body)
+
+        with patch.object(FakeFirewallHandler, "do_GET", upstream):
+            for accepted, compressed in (("gzip", True), ("gzip;q=0, *;q=1", False),
+                                         ("gzip;q=0.5", True), ("identity", False)):
+                response, payload = self.request("GET", endpoint, token=token, headers={"Accept-Encoding": accepted})
+                self.assertEqual(payload["echo"], "[redacted]")
+                self.assertEqual(response.getheader("Content-Encoding"), "gzip" if compressed else None)
+                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                self.assertIsNone(response.getheader("ETag"))
+            cache = "public, max-age=60"
+            encoding = "identity"
+            response, payload = self.request("GET", endpoint, token=token, headers={"Accept-Encoding": "gzip"})
+            self.assertEqual(payload["echo"], "[redacted]")
+            self.assertEqual(response.getheader("Content-Encoding"), "gzip")
+            self.assertEqual(response.getheader("Cache-Control"), "private, no-cache, max-age=60")
+            self.assertTrue(response.getheader("ETag").startswith('W/"registry-'))
+            encoding = "gzip"
+            for status in (400, 401, 403, 404, 503):
+                response, payload = self.request("GET", endpoint, token=token, headers={
+                    "Accept-Encoding": "gzip", "If-None-Match": 'W/"upstream"',
+                })
+                self.assertEqual(response.status, status)
+                self.assertEqual(payload["echo"], "[redacted]")
+                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                self.assertIsNone(response.getheader("ETag"))
+                self.assertIsNone(response.getheader("Content-Encoding"))
+            status, corrupt_gzip = 200, True
+            response, _ = self.request("GET", endpoint, token=token)
+            self.assertEqual(response.status, 502)
+            self.assertEqual(response.getheader("Cache-Control"), "no-store")
+            status, encoding = 200, "br"
+            response, _ = self.request("GET", endpoint, token=token)
+            self.assertEqual(response.status, 502)
+            status, encoding = 304, "identity"
+            response, _ = self.request("GET", endpoint, token=token)
+            self.assertEqual(response.status, 502)
 
     def test_proxy_forwards_post_body_and_rejects_missing_registry_session(self):
         token = self.login()

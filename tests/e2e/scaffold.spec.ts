@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { mockBackend } from "./mockBackend";
-import { config, gatewayStatistics, monitor, statistics, connections, healthSnapshot, runtime, hostPolicyConfig, transaction, software } from "../fixtures";
+import { config, gatewayStatistics, monitor, statistics, connections, healthSnapshot, runtime, hostPolicyConfig, transaction, transactionSummary, software } from "../fixtures";
 import { navigationSections } from "../../src/constants/navigation";
 
 async function signInToRegistry(page: Page): Promise<void> {
@@ -1566,9 +1566,8 @@ test("commit details monitor transactions while operational polling stays page s
       !request.url().includes("/system/upgrade") && !request.url().includes("/platform/status")) reads.push(new URL(request.url()).pathname);
   });
   await page.clock.fastForward(20000);
-  await expect.poll(() => reads.some(path => path.endsWith("/state"))).toBe(true);
-  await expect.poll(() => reads.some(path => path.endsWith("/transactions"))).toBe(true);
-  expect(reads.every(path => path.endsWith("/state") || path.endsWith("/transactions"))).toBe(true);
+  await expect.poll(() => reads.some(path => path.endsWith("/transactions/active"))).toBe(true);
+  expect(reads.every(path => path.endsWith("/transactions/active"))).toBe(true);
   await refreshTransaction.click();
   await expect.poll(() => reads.filter(path => path.endsWith("/transactions/tx-test")).length).toBe(1);
   await expect(refreshTransaction).toBeEnabled();
@@ -1577,7 +1576,7 @@ test("commit details monitor transactions while operational polling stays page s
   await expect(page.getByRole("region", { name: "Static Routes", exact: true })).toBeVisible();
   reads.length = 0;
   await page.clock.fastForward(20000);
-  expect(reads.filter(path => !path.endsWith("/runtime"))).toHaveLength(0);
+  expect(reads.filter(path => !path.endsWith("/runtime") && !path.endsWith("/transactions/active"))).toHaveLength(0);
   await navigate(page, "Overview");
   await expect(page.getByRole("region", { name: "Overview", exact: true })).toBeVisible();
   await page.clock.fastForward(6000);
@@ -2045,9 +2044,9 @@ test("gateway metric chips show four quality bands without changing monitor heal
 test("commit hashes, statuses, submitted times and base revisions stay on one line without overflowing the page", async ({ page }) => {
   const backend = await mockBackend(page, { initialStatus: "committed" });
   const commitId = "0123456789abcdef".repeat(4);
-  await page.route("**/proxy/transactions", route => route.fulfill({
+  await page.route("**/proxy/transactions?*", route => route.fulfill({
     contentType: "application/json",
-    body: JSON.stringify({ [commitId]: { ...transaction("committed"), id: commitId } }),
+    body: JSON.stringify({ transactions: [transactionSummary({ ...transaction("committed"), id: commitId })], next_cursor: null }),
   }));
   await connect(page);
   await page.goto("/config/commits");

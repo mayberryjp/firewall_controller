@@ -8,7 +8,7 @@ import { z } from "zod";
 import { decodeJson, encodeJson } from "@/services/json";
 import { differences, normalize, requiredPermissions } from "@/services/configuration";
 import { ruleOwnershipEntries } from "@/services/ruleOwnership";
-import { gatewayMonitorSchema, upgradeVersionSchema, mdnsSchema, adoptVlanRequestSchema } from "@/types/domain";
+import { gatewayMonitorSchema, upgradeVersionSchema, mdnsSchema, adoptVlanRequestSchema, transactionSummarySchema, type TransactionSummary } from "@/types/domain";
 import { config, hostPolicyConfig, state, runtime, transaction, statistics, gatewayStatistics, connections, mdnsStatus, vnstatReporting, mqttStatus, systemStatus } from "../fixtures";
 import { dnsResponse, linkDiagnostics, interfaceCapabilitySnapshot, rpsDiagnostics } from "../diagnosticsFixtures";
 import { bgpConfig, bgpStatus, bgpRoutes, bgpAdvertisedRoutes, dnatRule } from "../bgpFixtures";
@@ -24,6 +24,15 @@ import { getSandoStatus } from "@/services/sando";
 import { sandoStatus } from "../sandoFixtures";
 
 const deviceId = "11111111-1111-4111-8111-111111111111";
+function transactionSummary(status: TransactionSummary["status"] = "pending_confirmation"): TransactionSummary {
+  const full = transaction(status);
+  return {
+    id: full.id, actor: full.actor, status, base_revision: full.base_revision,
+    committed_revision: full.committed_revision, confirmation_deadline: full.confirmation_deadline,
+    description: "", submitted_at: full.submitted_at!, committed_at: full.committed_at,
+    committed_by: "", restored_from_revision: null, has_error: false,
+  };
+}
 let status = 200, body = "{}", captured: InternalAxiosRequestConfig | undefined, responseHeaders = new AxiosHeaders();
 const adapter = vi.fn(async (input: InternalAxiosRequestConfig) => {
   captured = input;
@@ -31,10 +40,193 @@ const adapter = vi.fn(async (input: InternalAxiosRequestConfig) => {
 });
 beforeEach(() => {
   vi.clearAllMocks(); status = 200; body = "{}"; captured = undefined; responseHeaders = new AxiosHeaders();
-  api.defaults.adapter = adapter; setRegistrySessionToken("registry-test-session"); setApiDevice(deviceId);
+  api.defaults.adapter = adapter; setRegistrySessionToken(""); setRegistrySessionToken("registry-test-session"); setApiDevice(deviceId);
   onMutationCheck(() => "");
 });
 describe("controller-proxied API boundary", () => {
+  it("reads paginated summaries with exact encoded queries, active recovery and terminal status", async () => {
+    const summary = transactionSummary("recovery_failed"), signal = new AbortController().signal;
+    body = encodeJson({ transactions: [summary], next_cursor: "opaque/+==" });
+    expect(await net.getTransactionPage({ limit: 20, cursor: "opaque/+==", status: "recovery_failed", q: "operator name" }, signal))
+      .toEqual({ transactions: [summary], next_cursor: "opaque/+==" });
+    expect(captured).toMatchObject({
+      url: "/transactions?limit=20&cursor=opaque%2F%2B%3D%3D&status=recovery_failed&q=operator+name", signal,
+    });
+    expect(captured?.data).toBeUndefined();
+    body = encodeJson({ transactions: [summary] });
+    expect(await net.getActiveTransactions(signal)).toEqual({ transactions: [summary] });
+    expect(captured?.url).toBe("/transactions/active");
+    const terminal = transactionSummary("rolled_back");
+    body = encodeJson(terminal);
+    expect(await net.getTransactionStatus("tx/test", signal)).toEqual(terminal);
+    expect(captured).toMatchObject({ url: "/transactions/tx%2Ftest/status", signal });
+    body = encodeJson({ transactions: [], next_cursor: null });
+    expect(await net.getTransactions(signal)).toEqual({ transactions: [], next_cursor: null });
+    body = encodeJson(transaction());
+    await net.getTransaction("tx/test", signal);
+    expect(captured).toMatchObject({ url: "/transactions/tx%2Ftest", signal });
+  });
+  it.each(Object.keys(transactionSummary()))("requires summary metadata field %s", async field => {
+    const summary: Record<string, unknown> = transactionSummary();
+    delete summary[field];
+    body = encodeJson({ transactions: [summary], next_cursor: null });
+    await expect(net.getTransactions()).rejects.toMatchObject({ incompatible: true });
+  });
+  it("does not accept legacy maps, absent cursors, nullable arrays or unknown lifecycle statuses", async () => {
+    for (const value of [
+      { "tx-test": transaction() }, { transactions: [] }, { transactions: null, next_cursor: null },
+      { transactions: [{ ...transactionSummary(), status: "failed" }], next_cursor: null },
+    ]) {
+      body = encodeJson(value);
+      await expect(net.getTransactions()).rejects.toMatchObject({ incompatible: true });
+    }
+  });
+  it("handles bodyless 304 responses using private raw JSON and revalidates the requested schema", async () => {
+    const summary = transactionSummary();
+    body = encodeJson({ ...summary, future_value: "retained raw" });
+    responseHeaders.set("ETag", 'W/"opaque"');
+    expect(await net.getTransactionStatus(summary.id)).toEqual(summary);
+    status = 304; body = "";
+    expect(await request("GET", `/transactions/${summary.id}/status`,
+      transactionSummarySchema.extend({ future_value: z.string() }))).toEqual({ ...summary, future_value: "retained raw" });
+    expect(captured?.headers.get("If-None-Match")).toBe('W/"opaque"');
+    await expect(request("GET", `/transactions/${summary.id}/status`,
+      transactionSummarySchema.extend({ absent: z.string() }))).rejects.toMatchObject({ incompatible: true });
+    await expect(net.getTransactionStatus(summary.id)).rejects.toMatchObject({ status: 304, incompatible: true });
+    expect(captured?.headers.get("If-None-Match")).toBeUndefined();
+  });
+  it("conditionally reads compact reporting and preserves exact large counters", async () => {
+    const reporting = { ...vnstatReporting(), sent_datagrams: "18446744073709551615", last_report_error: null };
+    body = encodeJson(reporting); responseHeaders.set("ETag", '"reporting"');
+    expect(await net.getVnStatReporting()).toEqual(reporting);
+    status = 304; body = "";
+    expect(await net.getVnStatReporting()).toEqual(reporting);
+    expect(captured?.headers.get("If-None-Match")).toBe('"reporting"');
+  });
+  it("isolates paths, query strings, detail and summary representations", async () => {
+    body = encodeJson({ transactions: [transactionSummary()], next_cursor: "next" });
+    responseHeaders.set("ETag", '"page"');
+    await net.getTransactions();
+    responseHeaders.clear();
+    body = encodeJson({ transactions: [], next_cursor: null });
+    await net.getTransactionPage({ cursor: "next" });
+    expect(captured?.headers.get("If-None-Match")).toBeUndefined();
+    body = encodeJson(transactionSummary());
+    await net.getTransactionStatus("tx-test");
+    expect(captured?.headers.get("If-None-Match")).toBeUndefined();
+    body = encodeJson(transaction());
+    await net.getTransaction("tx-test");
+    expect(captured?.headers.get("If-None-Match")).toBeUndefined();
+    body = encodeJson(vnstatReporting());
+    await net.getVnStatReporting();
+    expect(captured?.headers.get("If-None-Match")).toBeUndefined();
+  });
+  it.each(["device", "token", "logout", "mutation"] as const)("clears private representations on %s changes", async change => {
+    body = encodeJson({ transactions: [], next_cursor: null }); responseHeaders.set("ETag", '"private"');
+    await net.getTransactions();
+    if (change === "device") {
+      setApiDevice("22222222-2222-4222-8222-222222222222");
+      setApiDevice(deviceId);
+    } else if (change === "token" || change === "logout") {
+      setRegistrySessionToken(change === "logout" ? "" : "replacement-token");
+      setRegistrySessionToken("registry-test-session");
+    } else {
+      status = 503; body = encodeJson({ error: "uncertain write" });
+      await expect(request("POST", "/packages", z.object({}))).rejects.toMatchObject({ uncertain: true });
+    }
+    status = 304; body = "";
+    await expect(net.getTransactions()).rejects.toMatchObject({ status: 304, incompatible: true });
+    expect(captured?.headers.get("If-None-Match")).toBeUndefined();
+  });
+  it.each([400, 401, 403, 404, 503])("does not reuse or cache HTTP %s errors", async code => {
+    body = encodeJson({ transactions: [], next_cursor: null }); responseHeaders.set("ETag", '"old"');
+    await net.getTransactions();
+    status = code; body = encodeJson({ error: "unavailable" });
+    await expect(net.getTransactions()).rejects.toMatchObject({ status: code });
+    status = 304; body = "";
+    await expect(net.getTransactions()).rejects.toMatchObject({ status: 304 });
+    expect(captured?.headers.get("If-None-Match")).toBeUndefined();
+  });
+  it.each(["malformed", "no-store", "missing-validator"] as const)("does not cache %s success bodies", async condition => {
+    responseHeaders.set("ETag", '"old"');
+    body = encodeJson({ transactions: [], next_cursor: null });
+    await net.getTransactions();
+    if (condition === "malformed") {
+      body = '{"transactions":null,"next_cursor":null}';
+      await expect(net.getTransactions()).rejects.toMatchObject({ incompatible: true });
+    } else {
+      if (condition === "no-store") responseHeaders.set("Cache-Control", "private, no-store");
+      else responseHeaders.clear();
+      await net.getTransactions();
+    }
+    status = 304; body = "";
+    await expect(net.getTransactions()).rejects.toMatchObject({ status: 304 });
+    expect(captured?.headers.get("If-None-Match")).toBeUndefined();
+  });
+  it("bounds retained entries and evicts the oldest page", async () => {
+    body = encodeJson({ transactions: [], next_cursor: null }); responseHeaders.set("ETag", '"bounded"');
+    for (let index = 0; index < 65; index++) await net.getTransactionPage({ cursor: String(index) });
+    status = 304; body = "";
+    await expect(net.getTransactionPage({ cursor: "0" })).rejects.toMatchObject({ status: 304 });
+    expect(captured?.headers.get("If-None-Match")).toBeUndefined();
+    expect(await net.getTransactionPage({ cursor: "64" })).toEqual({ transactions: [], next_cursor: null });
+  });
+  it("does not retain an oversized successful response", async () => {
+    body = encodeJson({ ...vnstatReporting(), last_report_error: "x".repeat(8 * 1024 * 1024) });
+    responseHeaders.set("ETag", '"oversized"');
+    await net.getVnStatReporting();
+    status = 304; body = "";
+    await expect(net.getVnStatReporting()).rejects.toMatchObject({ status: 304 });
+    expect(captured?.headers.get("If-None-Match")).toBeUndefined();
+  });
+  it("drops cached validators after connection failures", async () => {
+    body = encodeJson({ transactions: [], next_cursor: null }); responseHeaders.set("ETag", '"old"');
+    await net.getTransactions();
+    adapter.mockRejectedValueOnce(new Error("network disconnected"));
+    await expect(net.getTransactions()).rejects.toMatchObject({ uncertain: false });
+    status = 304; body = "";
+    await expect(net.getTransactions()).rejects.toMatchObject({ status: 304 });
+    expect(captured?.headers.get("If-None-Match")).toBeUndefined();
+  });
+  it("invalidates reads completed while a mutation is still in flight", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    adapter.mockImplementationOnce(async input => {
+      await pending;
+      return { status: 200, data: "{}", statusText: "", headers: new AxiosHeaders(), config: input };
+    });
+    const write = request("POST", "/packages", z.object({}));
+    await vi.waitFor(() => expect(adapter).toHaveBeenCalledOnce());
+    body = encodeJson({ transactions: [], next_cursor: null }); responseHeaders.set("ETag", '"during-write"');
+    await net.getTransactions();
+    finish(); await write;
+    status = 304; body = "";
+    await expect(net.getTransactions()).rejects.toMatchObject({ status: 304 });
+    expect(captured?.headers.get("If-None-Match")).toBeUndefined();
+  });
+  it.each(["device", "token", "mutation"] as const)("does not repopulate from an in-flight response after %s invalidation", async change => {
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    adapter.mockImplementationOnce(async input => {
+      await pending;
+      return { status: 200, data: encodeJson({ transactions: [], next_cursor: null }), statusText: "",
+        headers: new AxiosHeaders({ ETag: '"obsolete"' }), config: input };
+    });
+    const read = net.getTransactions();
+    await vi.waitFor(() => expect(adapter).toHaveBeenCalledOnce());
+    if (change === "device") {
+      setApiDevice(""); setApiDevice(deviceId);
+    } else if (change === "token") {
+      setRegistrySessionToken(""); setRegistrySessionToken("registry-test-session");
+    } else {
+      body = "{}";
+      await request("POST", "/packages", z.object({}));
+    }
+    finish(); await read;
+    status = 304; body = "";
+    await expect(net.getTransactions()).rejects.toMatchObject({ status: 304 });
+    expect(captured?.headers.get("If-None-Match")).toBeUndefined();
+  });
   it("reads separate server-side Sando successes with one authenticated, bodyless GET", async () => {
     const result = sandoStatus(), signal = new AbortController().signal;
     body = encodeJson(result);
@@ -285,8 +477,6 @@ describe("controller-proxied API boundary", () => {
   });
   it("reads local null-deadline transactions and takeover receipts without converting them to remote confirmation", async () => {
     const local = { ...transaction("applying_local"), confirmation_deadline: null };
-    body = encodeJson({ [local.id]: local });
-    expect((await net.getTransactions())[local.id]).toEqual(local);
     body = encodeJson(local);
     expect(await net.getTransaction(local.id)).toEqual(local);
     body = encodeJson({ ...state(), active_transaction: local });
@@ -594,11 +784,11 @@ describe("controller-proxied API boundary", () => {
     })).rejects.toMatchObject({ uncertain: true });
     expect(adapter).toHaveBeenCalledTimes(1);
   });
-  it("reads vnStat reporting metadata from the host-wide database without rounding counters or converting dates", async () => {
-    body = JSON.stringify({ ...vnstatReporting(), interfaces: {}, history: [] });
+  it("reads compact vnStat reporting without rounding counters or converting dates", async () => {
+    body = JSON.stringify(vnstatReporting());
     const controller = new AbortController();
     expect(await net.getVnStatReporting(controller.signal)).toEqual(vnstatReporting());
-    expect(captured?.method).toBe("get"); expect(captured?.url).toBe("/statistics/vnstat");
+    expect(captured?.method).toBe("get"); expect(captured?.url).toBe("/statistics/vnstat/reporting");
     expect(captured?.params).toBeUndefined(); expect(captured?.data).toBeUndefined();
     expect(captured?.signal).toBe(controller.signal);
   });
@@ -846,8 +1036,8 @@ describe("controller-proxied API boundary", () => {
   it("tolerates unknown response keys, keeping unknown config sections intact for later submits", async () => {
     const pending = { ...transaction(), future_field: true, candidate: { ...config(), future_section: { enabled: true } }, previous: config() };
     pending.candidate.routes = [{ ...pending.candidate.routes[0]!, future_route_option: 1 }] as never;
-    body = encodeJson({ [pending.id]: pending });
-    const result = (await net.getTransactions())[pending.id]!;
+    body = encodeJson(pending);
+    const result = await net.getTransaction(pending.id);
     expect(result).not.toHaveProperty("future_field");
     expect(result.candidate).toHaveProperty("future_section", { enabled: true });
     expect(result.candidate.routes[0]).not.toHaveProperty("future_route_option");
@@ -888,8 +1078,8 @@ describe("controller-proxied API boundary", () => {
     const pending = { ...transaction(), candidate, previous: candidate };
     body = encodeJson({ ...state(), desired: candidate, active_transaction: pending });
     expect((await net.getState()).active_transaction?.candidate).toEqual(candidate);
-    body = encodeJson({ [pending.id]: pending });
-    expect((await net.getTransactions())[pending.id]?.previous.gateway_monitors).toEqual(candidate.gateway_monitors);
+    body = encodeJson(pending);
+    expect((await net.getTransaction(pending.id)).previous.gateway_monitors).toEqual(candidate.gateway_monitors);
     body = encodeJson(pending);
     expect((await net.submitPackage({ base_revision: "2026.10.29.1", config: candidate, confirm_timeout_seconds: 120 })).candidate).toEqual(candidate);
     const sent = decodeJson(String(captured?.data)) as { config: { gateway_monitors: unknown[] } };
@@ -957,8 +1147,8 @@ describe("controller-proxied API boundary", () => {
   it("reads backend input policies in transaction maps and full state", async () => {
     const pending = transaction(), current = state();
     pending.candidate.firewall.input = { policy: "drop", interfaces: [{ interface: "lab0", rules: [{ action: "accept" }] }] };
-    body = encodeJson({ [pending.id]: pending });
-    expect((await net.getTransactions())[pending.id]?.candidate.firewall.input).toEqual(pending.candidate.firewall.input);
+    body = encodeJson(pending);
+    expect((await net.getTransaction(pending.id)).candidate.firewall.input).toEqual(pending.candidate.firewall.input);
     current.desired.firewall.input = pending.candidate.firewall.input;
     current.active_transaction = pending;
     body = encodeJson(current);
@@ -1022,7 +1212,7 @@ describe("controller-proxied API boundary", () => {
     const actions = {
       state: () => net.getState(), runtime: () => net.getRuntime(), transactions: () => net.getTransactions(), statistics: () => net.getStatistics(),
     };
-    const data = { state: state(), runtime: runtime(), transactions: { "tx-test": transaction() }, statistics: statistics() };
+    const data = { state: state(), runtime: runtime(), transactions: { transactions: [transactionSummary()], next_cursor: null }, statistics: statistics() };
     if (!(resource in actions)) throw new Error("Unknown test resource");
     const key = resource as keyof typeof actions;
     body = encodeJson(data[key]); await actions[key]();

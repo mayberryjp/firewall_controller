@@ -1,3 +1,4 @@
+import { activeTransactionPage } from "../fixtures";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiFailure } from "@/services/api";
@@ -16,7 +17,8 @@ beforeEach(() => {
   store.state.data = snapshot; store.state.stale = false; store.state.lastSuccess = Date.now();
   store.transactions.data = {}; store.transactions.stale = false; store.transactions.lastSuccess = Date.now();
   vi.spyOn(api, "getState").mockResolvedValue(snapshot);
-  vi.spyOn(api, "getTransactions").mockResolvedValue({});
+  vi.spyOn(api, "getActiveTransactions").mockResolvedValue(activeTransactionPage({}));
+  vi.spyOn(api, "getTransaction").mockResolvedValue(transaction());
   vi.spyOn(api, "getRuntime").mockResolvedValue(runtime());
   vi.spyOn(api, "getRevisions").mockResolvedValue({ revisions: [] });
   vi.spyOn(api, "deleteFirewallHostsAndRules").mockResolvedValue(transaction());
@@ -27,7 +29,7 @@ describe("bulk firewall deletion lifecycle", () => {
   it("refreshes before sending the reviewed revision, without a package or local deletion draft", async () => {
     const store = useControllerStore(), pending = transaction();
     vi.mocked(api.deleteFirewallHostsAndRules).mockImplementation(async () => {
-      vi.mocked(api.getTransactions).mockResolvedValue({ [pending.id]: pending });
+      vi.mocked(api.getActiveTransactions).mockResolvedValue(activeTransactionPage({ [pending.id]: pending }));
       vi.mocked(api.getState).mockResolvedValue({ ...state(), active_transaction: pending });
       return pending;
     });
@@ -66,7 +68,7 @@ describe("bulk firewall deletion lifecycle", () => {
     expect(api.deleteFirewallHostsAndRules).not.toHaveBeenCalled();
   });
   it("rechecks active transactions after the preflight reads", async () => {
-    vi.mocked(api.getTransactions).mockResolvedValue({ "tx-test": transaction() });
+    vi.mocked(api.getActiveTransactions).mockResolvedValue(activeTransactionPage({ "tx-test": transaction() }));
     await expect(useControllerStore().deleteFirewallHostsAndRules(state().revision, 120, description)).rejects.toThrow("active transaction");
     expect(api.deleteFirewallHostsAndRules).not.toHaveBeenCalled();
   });
@@ -93,11 +95,11 @@ describe("bulk firewall deletion lifecycle", () => {
   it("retains a transaction supplied with a backend failure for inspection and recovery", async () => {
     const store = useControllerStore(), pending = transaction("recovery_failed");
     vi.spyOn(api, "getTransaction").mockResolvedValue(pending);
-    vi.mocked(api.getTransactions).mockResolvedValueOnce({}).mockResolvedValue({ [pending.id]: pending });
+    vi.mocked(api.getActiveTransactions).mockResolvedValueOnce(activeTransactionPage({})).mockResolvedValue(activeTransactionPage({ [pending.id]: pending }));
     vi.mocked(api.deleteFirewallHostsAndRules).mockRejectedValue(new ApiFailure("Recovery required", 500, pending, true));
     await store.deleteFirewallHostsAndRules(state().revision, 120, description);
     expect(store.uncertain?.id).toBe(pending.id);
-    expect(store.transactions.data?.[pending.id]).toEqual(pending);
+    expect(store.transactions.data?.[pending.id]).toMatchObject(pending);
     expect(store.actionError).toContain("Recovery required");
   });
   it.each(["confirm", "rollback"] as const)("uses normal %s and refreshes history without creating a deletion draft", async action => {
@@ -106,7 +108,7 @@ describe("bulk firewall deletion lifecycle", () => {
     const finished = { ...pending, status: action === "confirm" ? "committed" : "rolled_back" };
     vi.spyOn(api, "confirmTransaction").mockResolvedValue(finished);
     vi.spyOn(api, "rollbackTransaction").mockResolvedValue(finished);
-    vi.mocked(api.getTransactions).mockResolvedValue({ [pending.id]: finished });
+    vi.mocked(api.getActiveTransactions).mockResolvedValue(activeTransactionPage({ [pending.id]: finished }));
     expect(await store.lifecycle(pending.id, action)).toEqual(finished);
     expect(api.getRevisions).toHaveBeenCalledTimes(1);
     expect(store.draft).toBeNull(); expect(store.submitted).toBeNull();

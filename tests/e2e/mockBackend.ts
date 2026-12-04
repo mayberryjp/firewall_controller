@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { z } from "zod";
-import { config, runtime, statistics, transaction, gatewayStatistics, connections, healthSnapshot, mdnsStatus, udpRelayStatus, software, systemStatus } from "../fixtures";
+import { config, runtime, statistics, transaction, transactionSummary, gatewayStatistics, connections, healthSnapshot, mdnsStatus, udpRelayStatus, software, systemStatus } from "../fixtures";
 import { bgpSchema, mdnsSchema } from "../../src/types/domain";
 import { bgpStatus, bgpRoutes, bgpAdvertisedRoutes } from "../bgpFixtures";
 import { mdnsInterfaces } from "../../src/services/mdns";
@@ -170,7 +170,7 @@ export async function mockBackend(page: Page, options: { observationFailed?: boo
         return reply({ ...counters, config_revision: revision, sample: { ...counters.sample, status: "simulated" }, rules: [], generation: null, ruleset_id: null });
       }
       if (path === "/firewall/deny-log") return reply({ error: "Deny capture unavailable in simulator" }, 503);
-      if (path === "/statistics/vnstat") return reply({ error: "Native accounting unavailable in simulator" }, 503);
+      if (path === "/statistics/vnstat/reporting") return reply({ error: "Native accounting unavailable in simulator" }, 503);
       if (path === "/statistics/host") {
         const sample = healthSnapshot(); sample.sample.status = "simulated"; sample.sample.scope = "simulator"; sample.sample.boot_id = null;
         for (const section of Object.values(sample.sections)) { section.status = "simulated"; section.data = null; section.error = "No physical host measurements in simulator"; }
@@ -184,7 +184,22 @@ export async function mockBackend(page: Page, options: { observationFailed?: boo
         const row = gatewayRows().find(item => item.name === decodeURIComponent(path.split("/")[3] ?? ""));
         return row ? reply({ sample: statistics().sample, monitor: row }) : reply({ error: "gateway monitor not found", transaction: null }, 404);
       }
-      if (path === "/transactions") return reply(transactions);
+      if (path === "/transactions") {
+        const query = new URL(request.url()).searchParams;
+        const rows = Object.values(transactions).map(transactionSummary)
+          .filter(item => !query.has("status") || item.status === query.get("status"))
+          .filter(item => !query.has("q") || [item.id, item.actor, item.description, item.committed_by, item.base_revision, item.committed_revision]
+            .some(value => value?.toLowerCase().includes(query.get("q")!.toLowerCase())))
+          .sort((a, b) => b.submitted_at.localeCompare(a.submitted_at) || b.id.localeCompare(a.id));
+        const start = Number(query.get("cursor") ?? 0), limit = Number(query.get("limit") ?? 20);
+        return reply({ transactions: rows.slice(start, start + limit), next_cursor: start + limit < rows.length ? String(start + limit) : null });
+      }
+      if (path === "/transactions/active") return reply({ transactions: Object.values(transactions)
+        .filter(item => !["committed", "rolled_back"].includes(item.status)).map(transactionSummary) });
+      if (/^\/transactions\/[^/]+\/status$/.test(path)) {
+        const record = transactions[path.split("/")[2]!];
+        return record ? reply(transactionSummary(record)) : reply({ error: "Not found", transaction: null }, 404);
+      }
       if (path.startsWith("/transactions/")) return transactions[path.split("/")[2] ?? ""] ? reply(transactions[path.split("/")[2]!]) : reply({ error: "Not found", transaction: null }, 404);
       if (path === "/revisions") return reply({ revisions: [{ revision, current: true, submitted_at: null, committed_at: null }] });
       if (path.startsWith("/revisions/")) return reply({ revision: path.split("/")[2], current: true, submitted_at: null, committed_at: null, config: committed });

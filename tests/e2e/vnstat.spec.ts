@@ -6,13 +6,13 @@ test("vnStat daily reporting shows attempt dates and UDP failures without claimi
   const initialConfig = config(); initialConfig.vnstat = { enabled: true, collector: "192.0.2.10:9999" };
   const backend = await mockBackend(page, { initialConfig });
   let reads = 0;
-  await page.route("**/proxy/statistics/vnstat", route => {
+  await page.route("**/proxy/statistics/vnstat/reporting", route => {
     reads++;
     expect(route.request().method()).toBe("GET");
     expect(new URL(route.request().url()).search).toBe("");
     return route.fulfill({ contentType: "application/json", body: JSON.stringify({
       ...vnstatReporting(), last_report_date: "2026-10-30", failed_datagrams: "7",
-      last_report_error: "Collector route unavailable", interfaces: {}, history: [],
+      last_report_error: "Collector route unavailable",
     }) });
   });
   await page.goto("/connect");

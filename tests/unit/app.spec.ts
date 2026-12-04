@@ -1,3 +1,4 @@
+import { activeTransactionPage } from "../fixtures";
 import { createPinia, setActivePinia } from "pinia";
 import { mount } from "@vue/test-utils";
 import { defineComponent } from "vue";
@@ -538,7 +539,7 @@ describe("page-scoped polling", () => {
       await vi.advanceTimersByTimeAsync(6000); expect(refreshGatewayStatistics).toHaveBeenCalledTimes(2);
     } finally { wrapper.unmount(); vi.useRealTimers(); }
   });
-  it.each(["settings-advanced", "transaction-detail"])("monitors pending transaction outcomes on %s and pauses elsewhere or when hidden", async name => {
+  it.each(["settings-advanced", "transaction-detail"])("monitors compact pending outcomes on %s across navigation and pauses when hidden", async name => {
     vi.useFakeTimers();
     const pinia = createPinia(); setActivePinia(pinia);
     const store = useControllerStore(); store.connected = true;
@@ -557,7 +558,7 @@ describe("page-scoped polling", () => {
     const wrapper = mount(PollingHost, { global: { plugins: [pinia, router] } });
     try {
       await vi.advanceTimersByTimeAsync(2100);
-      expect(refreshState).toHaveBeenCalledTimes(3);
+      expect(refreshState).toHaveBeenCalledTimes(name === "settings-advanced" ? 3 : 0);
       expect(refreshTransactions).toHaveBeenCalledTimes(3);
       expect(refreshRuntime).not.toHaveBeenCalled();
       visibility.mockReturnValue("hidden"); document.dispatchEvent(new Event("visibilitychange"));
@@ -568,11 +569,11 @@ describe("page-scoped polling", () => {
       expect(refreshTransactions).toHaveBeenCalledTimes(4);
       await router.push("/interfaces");
       await vi.advanceTimersByTimeAsync(5000);
-      expect(refreshTransactions).toHaveBeenCalledTimes(4);
-      expect(refreshState).toHaveBeenCalledTimes(4);
+      expect(refreshTransactions).toHaveBeenCalledTimes(10);
+      expect(refreshState).toHaveBeenCalledTimes(name === "settings-advanced" ? 4 : 0);
     } finally { wrapper.unmount(); store.$dispose(); visibility.mockRestore(); vi.useRealTimers(); }
   });
-  it.each(["/interfaces", "/interfaces/lab0", "/config/changes", "/config/revisions"])("keeps %s manual even during pending transactions", async path => {
+  it.each(["/interfaces", "/interfaces/lab0", "/config/changes", "/config/revisions"])("keeps large reads on %s manual while polling compact pending outcomes", async path => {
     vi.useFakeTimers();
     const pinia = createPinia();
     setActivePinia(pinia);
@@ -600,17 +601,17 @@ describe("page-scoped polling", () => {
 
       const getState = vi.spyOn(api, "getState").mockResolvedValue(state());
       const getRuntime = vi.spyOn(api, "getRuntime").mockResolvedValue(runtime());
-      vi.spyOn(api, "getTransactions").mockResolvedValue({});
+      vi.spyOn(api, "getActiveTransactions").mockResolvedValue(activeTransactionPage({}));
       await store.refresh();
       expect(getState).toHaveBeenCalledTimes(1);
       expect(getRuntime).toHaveBeenCalledTimes(1);
 
       const pending = transaction();
       store.transactions.data = { [pending.id]: pending };
-      await vi.advanceTimersByTimeAsync(5000);
+      await vi.advanceTimersByTimeAsync(10000);
       expect(refreshState).not.toHaveBeenCalled();
       expect(refreshRuntime).not.toHaveBeenCalled();
-      expect(refreshTransactions).not.toHaveBeenCalled();
+      expect(refreshTransactions).toHaveBeenCalled();
 
       store.transactions.data = {};
       await router.push("/overview");

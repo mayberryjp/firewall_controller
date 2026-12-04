@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import gzip
 import hashlib
 import hmac
 import http.client
@@ -15,6 +16,7 @@ import ssl
 import threading
 import time
 import uuid
+import zlib
 from collections import defaultdict, deque
 from contextlib import contextmanager
 from http.cookies import CookieError, SimpleCookie
@@ -34,6 +36,22 @@ NAME_LIMIT = 80
 ADDRESS_LIMIT = 300
 CREDENTIAL_LIMIT = 4096
 OVERVIEW_WIDGETS = {"interfaces", "gateways", "wireguard", "bgp", "system", "counters"}
+
+
+def accepts_gzip(value: str) -> bool:
+    qualities = {}
+    for item in value.lower().split(","):
+        coding, *parameters = item.strip().split(";")
+        quality = 1.0
+        for parameter in parameters:
+            name, _, raw = parameter.strip().partition("=")
+            if name == "q":
+                try:
+                    quality = float(raw)
+                except ValueError:
+                    quality = 0.0
+        qualities[coding] = quality if 0 <= quality <= 1 else 0.0
+    return qualities.get("gzip", qualities.get("*", 0.0)) > 0
 
 
 def default_overview_layout() -> dict[str, object]:
@@ -340,7 +358,7 @@ def make_server(
             headers: dict[str, str] | None = None,
         ) -> None:
             self.send_response(status)
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", (headers or {}).get("Cache-Control", "no-store"))
             self.send_header("X-Content-Type-Options", "nosniff")
             if self.path.startswith("/api/v1/"):
                 if urlsplit(self.path).path.startswith("/api/v1/session"):
@@ -350,14 +368,19 @@ def make_server(
                     self.send_header("Vary", "Origin")
                 else:
                     self.send_header("Access-Control-Allow-Origin", "*")
-                self.send_header("Access-Control-Expose-Headers", "WWW-Authenticate, X-Registry-Auth-Error")
+                self.send_header(
+                    "Access-Control-Expose-Headers",
+                    "WWW-Authenticate, X-Registry-Auth-Error, ETag, Content-Encoding",
+                )
             for name, value in (headers or {}).items():
-                self.send_header(name, value)
+                if name != "Cache-Control":
+                    self.send_header(name, value)
             if content_type:
                 self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(payload)))
+            if status not in (204, 304):
+                self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
-            if payload:
+            if payload and status not in (204, 304):
                 self.wfile.write(payload)
 
         def _send(self, status: int, data: object = None, headers: dict[str, str] | None = None) -> None:
@@ -447,7 +470,29 @@ def make_server(
             request_headers = {
                 "Authorization": f"Bearer {credential}",
                 "Accept": "application/json",
+                "Accept-Encoding": "gzip",
             }
+            # Authenticated, self-contained validators avoid retaining private snapshots.
+            # Bind to the redaction version, session, credential, device and exact URL.
+            context = hashlib.sha256(json.dumps([
+                "registry-proxy-v1", self.headers.get("Authorization", ""),
+                device_id, address, credential, upstream_path,
+            ]).encode("utf-8")).hexdigest()
+            validator = self.headers.get("If-None-Match", "")
+            retained = None
+            match = re.fullmatch(r'(?:W/)?"registry-([A-Za-z0-9_=-]+)"', validator)
+            if method == "GET" and match and len(validator) <= 16384:
+                try:
+                    candidate = json.loads(self.registry.cipher.decrypt(match.group(1).encode("ascii")))
+                    if (
+                        isinstance(candidate, dict) and candidate.get("context") == context
+                        and all(isinstance(candidate.get(key), str) for key in ("etag", "cache", "vary", "digest"))
+                    ):
+                        retained = candidate
+                        request_headers["If-None-Match"] = retained["etag"]
+                        validator = f'W/"registry-{match.group(1)}"'
+                except (InvalidToken, ValueError, UnicodeDecodeError):
+                    pass
             content_type = self.headers.get("Content-Type", "")
             if body is not None and body:
                 if content_type.split(";", 1)[0].strip().lower() != "application/json":
@@ -459,14 +504,69 @@ def make_server(
                 connection.request(method, upstream_path, body=body, headers=request_headers)
                 response = connection.getresponse()
                 payload = response.read()
-                for secret in (credential.encode("utf-8"), f"Bearer {credential}".encode("utf-8")):
-                    payload = payload.replace(secret, b"[redacted]")
                 forwarded_type = response.getheader("Content-Type")
-                self._send_raw(response.status, payload, forwarded_type)
+                previous = retained if response.status == 304 and retained else {}
+                cache = response.getheader("Cache-Control", previous.get("cache", "no-store"))
+                vary = response.getheader("Vary", previous.get("vary", ""))
+                directives = [part.strip() for part in cache.split(",")]
+                cacheable = (
+                    method == "GET" and response.status in (200, 304)
+                    and not any(part.split("=", 1)[0].lower() == "no-store" for part in directives)
+                    and "*" not in [part.strip() for part in vary.split(",")]
+                )
+                headers = {}
+                if cacheable:
+                    directives = [
+                        part for part in directives
+                        if part.split("=", 1)[0].lower() not in ("public", "private", "no-cache", "s-maxage")
+                    ]
+                    headers["Cache-Control"] = ", ".join(["private", "no-cache", *filter(None, directives)])
+                if method == "GET" and response.status in (200, 304):
+                    headers["Vary"] = ", ".join(dict.fromkeys([
+                        *[part.strip() for part in vary.split(",") if part.strip()], "Accept-Encoding",
+                    ]))
+                if response.status == 304:
+                    if not retained or not cacheable:
+                        raise http.client.HTTPException("Unexpected upstream conditional response")
+                    digest = retained["digest"]
+                    upstream_etag = response.getheader("ETag", retained["etag"])
+                else:
+                    encoding = response.getheader("Content-Encoding", "identity").strip().lower()
+                    if encoding == "gzip":
+                        payload = gzip.decompress(payload)
+                    elif encoding != "identity":
+                        raise http.client.HTTPException("Unsupported upstream content encoding")
+                    for secret in (credential.encode("utf-8"), f"Bearer {credential}".encode("utf-8")):
+                        payload = payload.replace(secret, b"[redacted]")
+                    digest = hashlib.sha256(payload).hexdigest()
+                    upstream_etag = response.getheader("ETag", "")
+                if cacheable and re.fullmatch(r'(?:W/)?"[\x21\x23-\x7e\x80-\xff]*"', upstream_etag):
+                    metadata = {
+                        "context": context, "etag": upstream_etag,
+                        "cache": headers["Cache-Control"], "vary": headers["Vary"],
+                        "digest": digest,
+                    }
+                    if response.status == 304 and metadata == retained:
+                        headers["ETag"] = validator
+                    else:
+                        opaque = self.registry.cipher.encrypt(json.dumps(metadata).encode("utf-8")).decode("ascii")
+                        headers["ETag"] = f'W/"registry-{opaque}"'
+                if response.status == 304:
+                    if "ETag" not in headers:
+                        raise http.client.HTTPException("Invalid upstream conditional validator")
+                    self._send_raw(304, b"", headers=headers)
+                    return
+                if (
+                    method == "GET" and response.status == 200 and len(payload) >= 1024
+                    and accepts_gzip(self.headers.get("Accept-Encoding", ""))
+                ):
+                    payload = gzip.compress(payload, mtime=0)
+                    headers["Content-Encoding"] = "gzip"
+                self._send_raw(response.status, payload, forwarded_type, headers)
             except (socket.timeout, TimeoutError):
                 self.log_error("firewall proxy request timed out for device %s", device_id)
                 self._send(504, {"error": "Firewall request timed out"})
-            except (OSError, http.client.HTTPException) as error:
+            except (OSError, EOFError, zlib.error, http.client.HTTPException) as error:
                 self.log_error("firewall proxy request failed for device %s: %s", device_id, error)
                 self._send(502, {"error": "Firewall is unreachable or returned an invalid HTTP response"})
             finally:
@@ -483,13 +583,13 @@ def make_server(
                 if item.strip()
             }
             if requested_method not in ("GET", "POST", "DELETE") or not requested_headers.issubset(
-                {"authorization", "content-type"}
+                {"authorization", "content-type", "if-none-match"}
             ):
                 self._send(405, {"error": "Unsupported cross-origin method or header"})
                 return
             self._send(204, headers={
                 "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-                "Access-Control-Allow-Headers": "Authorization, Content-Type",
+                "Access-Control-Allow-Headers": "Authorization, Content-Type, If-None-Match",
                 "Access-Control-Max-Age": "600",
             })
 

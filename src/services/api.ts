@@ -1,10 +1,34 @@
 import axios, { AxiosHeaders } from "axios";
 import type { z } from "zod";
 import { decodeJson, encodeJson, utf8Size } from "@/services/json";
-import { getRegistrySessionToken, registryApiBaseUrl } from "@/services/registry";
+import { getRegistrySessionToken, onRegistryAccessChange, registryApiBaseUrl } from "@/services/registry";
 import { transactionSchema, type Transaction } from "@/types/domain";
 
 let selectedDeviceId = "";
+const privateResponses = new Map<string, { raw: string; etag: string; bytes: number }>();
+const maxCacheEntries = 64, maxCacheBytes = 8 * 1024 * 1024;
+let cacheBytes = 0, cacheGeneration = 0;
+function clearPrivateResponses(): void {
+  privateResponses.clear();
+  cacheBytes = 0;
+  cacheGeneration++;
+}
+function dropPrivateResponse(key: string): void {
+  const cached = privateResponses.get(key);
+  if (cached) cacheBytes -= cached.bytes;
+  privateResponses.delete(key);
+}
+function retainPrivateResponse(key: string, raw: string, etag: string): void {
+  dropPrivateResponse(key);
+  const bytes = utf8Size(raw) + utf8Size(key) + utf8Size(etag);
+  if (bytes > maxCacheBytes) return;
+  while (privateResponses.size >= maxCacheEntries || cacheBytes + bytes > maxCacheBytes) {
+    dropPrivateResponse(privateResponses.keys().next().value!);
+  }
+  privateResponses.set(key, { raw, etag, bytes });
+  cacheBytes += bytes;
+}
+onRegistryAccessChange(clearPrivateResponses);
 let unauthorized: () => void = () => {};
 export function onUnauthorized(callback: () => void): void { unauthorized = callback; }
 let mutationBlock: (path: string) => string = () => "";
@@ -17,6 +41,7 @@ function checkMutation(path: string): void {
 
 export function setApiDevice(deviceId: string): void {
   const value = deviceId.trim();
+  if (value !== selectedDeviceId) clearPrivateResponses();
   if (!value) {
     selectedDeviceId = "";
     api.defaults.baseURL = registryApiBaseUrl;
@@ -53,7 +78,7 @@ api.interceptors.request.use((request) => {
   if (!selectedDeviceId) throw new ApiFailure("Select a saved firewall first", 400);
   request.headers.Authorization = `Bearer ${token}`;
   return request;
-});
+}, (error: unknown) => { throw error; }, { synchronous: true });
 
 function diagnostic(text: string, credential = getRegistrySessionToken(), bounded = true): string {
   const sanitized = [...text.replace(/<[^>]*>/g, " ")].map(char => char.charCodeAt(0) < 32 ? " " : char)
@@ -96,15 +121,31 @@ export async function request<T>(
   if (serialized !== undefined && utf8Size(serialized) > 1_048_576) {
     throw new ApiFailure("Complete UTF-8 request exceeds the 1 MiB limit", 422);
   }
+  const invalidating = writing || path === "/interface-capabilities/refresh";
+  // Invalidate both sides of a write so reads started during it cannot survive it.
+  if (invalidating) clearPrivateResponses();
+  const generation = cacheGeneration;
+  const cacheable = method === "GET" && body === undefined &&
+    (/^\/transactions(?:\?[^#]*|\/[^/?#]+(?:\/status)?)?$/.test(path) || path === "/statistics/vnstat/reporting");
+  const cacheKey = JSON.stringify([api.defaults.baseURL, selectedDeviceId, requestCredential, path]);
+  const cached = cacheable ? privateResponses.get(cacheKey) : undefined;
+  if (cached) {
+    privateResponses.delete(cacheKey);
+    privateResponses.set(cacheKey, cached);
+  }
   let response;
   try {
     response = await api.request<unknown>({
       method, url: path, data: serialized, signal,
       timeout: writing ? 90_000 : 80_000,
-      headers: body === undefined ? {} : { "Content-Type": "application/json" },
+      headers: {
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(cached ? { "If-None-Match": cached.etag } : {}),
+      },
       validateStatus: () => true,
     });
   } catch (error) {
+    if (generation === cacheGeneration) dropPrivateResponse(cacheKey);
     if (error instanceof ApiFailure) throw error;
     throw new ApiFailure(
       axios.isAxiosError(error) && (error.code === "ECONNABORTED" || error.code === "ETIMEDOUT")
@@ -112,11 +153,19 @@ export async function request<T>(
         : "Connection to the controller failed or redirected. Check that the controller is reachable.",
       undefined, undefined, writing,
     );
+  } finally {
+    if (invalidating) clearPrivateResponses();
   }
-  const raw = typeof response.data === "string" ? response.data : "";
+  const unchanged = response.status === 304;
+  if (unchanged && (!cached || generation !== cacheGeneration || privateResponses.get(cacheKey) !== cached)) {
+    throw new ApiFailure("HTTP 304: no retained private response is available", 304, undefined, false, true);
+  }
+  const raw = unchanged ? cached!.raw : typeof response.data === "string" ? response.data : "";
+  if (cacheable && generation === cacheGeneration && !unchanged) dropPrivateResponse(cacheKey);
   const registryAuthError = response.headers instanceof AxiosHeaders
     ? response.headers.get("X-Registry-Auth-Error")
     : response.headers["x-registry-auth-error"];
+  if (response.status === 401) clearPrivateResponses();
   if (response.status === 401 && registryAuthError === "true") unauthorized();
   let data: unknown;
   const exactFields = method === "GET" && ["/runtime", "/services/syslog/status", "/services/softflowd/status"].includes(path)
@@ -138,10 +187,22 @@ export async function request<T>(
       transaction?.success ? transaction.data : undefined,
       writing && (response.status >= 500 || malformedTransaction), malformedTransaction);
   }
+  if (!unchanged && (response.status < 200 || response.status >= 300)) {
+    throw new ApiFailure(`HTTP ${response.status}: unexpected response status`, response.status, undefined, writing, true);
+  }
   const decoded = tolerantParse(schema, data);
   if (!decoded.success) {
+    if (generation === cacheGeneration) dropPrivateResponse(cacheKey);
     const paths = decoded.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ");
     throw new ApiFailure(`Incompatible API response: ${diagnostic(paths, requestCredential)}`, response.status, undefined, writing, true);
+  }
+  const etag = response.headers instanceof AxiosHeaders ? response.headers.get("ETag") : response.headers.etag;
+  const cacheControl = response.headers instanceof AxiosHeaders ? response.headers.get("Cache-Control") : response.headers["cache-control"];
+  if (cacheable && generation === cacheGeneration) {
+    if (typeof cacheControl === "string" && /\bno-store\b/i.test(cacheControl)) dropPrivateResponse(cacheKey);
+    else if (typeof etag === "string" && etag && (!unchanged || etag !== cached?.etag)) {
+      retainPrivateResponse(cacheKey, raw, etag);
+    }
   }
   return decoded.data;
 }
@@ -163,6 +224,7 @@ export async function inspectApiPath(input: string, signal?: AbortSignal): Promi
     const registryAuthError = response.headers instanceof AxiosHeaders
       ? response.headers.get("X-Registry-Auth-Error")
       : response.headers["x-registry-auth-error"];
+    if (response.status === 401) clearPrivateResponses();
     if (response.status === 401 && registryAuthError === "true") unauthorized();
     return { status: response.status, body: String(response.data ?? "") };
   } catch (error) {

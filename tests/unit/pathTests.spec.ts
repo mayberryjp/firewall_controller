@@ -1,3 +1,4 @@
+import { activeTransactionPage } from "../fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { ApiFailure } from "@/services/api";
@@ -64,7 +65,7 @@ describe("shared path-test lifecycle", () => {
     const store = useControllerStore(); store.connected = true;
     store.state.data = state(); store.state.stale = false; store.state.lastSuccess = Date.now();
     vi.spyOn(api, "getState").mockResolvedValue(state());
-    vi.spyOn(api, "getTransactions").mockResolvedValue({});
+    vi.spyOn(api, "getActiveTransactions").mockResolvedValue(activeTransactionPage({}));
     vi.spyOn(api, "getDiscoveredInterfaces").mockResolvedValue(pathTestInterfaces());
     vi.spyOn(api, "getPathTests").mockResolvedValue(pathTestStatus());
     vi.spyOn(api, "startPathTest").mockResolvedValue(pathTestStatus(true));
@@ -122,7 +123,7 @@ describe("shared path-test lifecycle", () => {
     const request = pathTestRequest();
     if (condition === "address") request.source_address = "192.0.2.99";
     if (condition === "mtu") vi.mocked(api.getDiscoveredInterfaces).mockResolvedValue(pathTestInterfaces().map(link => ({ ...link, mtu: 9200 })));
-    if (condition === "transaction") vi.mocked(api.getTransactions).mockResolvedValue({ "tx-test": transaction() });
+    if (condition === "transaction") vi.mocked(api.getActiveTransactions).mockResolvedValue(activeTransactionPage({ "tx-test": transaction() }));
     if (condition === "ipv6") {
       request.source_address = "2001:db8::1"; request.peer_address = "2001:db8::2";
       vi.mocked(api.getState).mockResolvedValue({ ...state(), desired: { ...config(), ipv6_enabled: false } });

@@ -10,7 +10,7 @@ import HistoryView from "@/views/HistoryView.vue";
 import TransactionsView from "@/views/TransactionsView.vue";
 import TransactionDetailView from "@/views/TransactionDetailView.vue";
 import { useControllerStore } from "@/stores/controller";
-import { gatewayStatistics, state, statistics, transaction } from "../fixtures";
+import { gatewayStatistics, state, statistics, transaction, transactionSummary } from "../fixtures";
 
 const timestamp = "2026-01-02T03:04:05.987+02:00";
 const formatted = "2026-01-02 01:04:05";
@@ -27,7 +27,8 @@ describe("human-facing timestamp displays", () => {
   it.each(["applying_local", "committed"])("labels automatic conntrack ownership %s without a countdown or confirmation actions", async status => {
     const store = useControllerStore();
     const record = { ...transaction(status), actor: "system-conntrack-ownership", confirmation_deadline: null };
-    vi.spyOn(store, "refreshTransactions").mockResolvedValue();
+    vi.spyOn(store, "refreshTransactionHistory").mockResolvedValue();
+    store.transactionHistory.data = { transactions: [transactionSummary(record)], next_cursor: null };
     store.transactions.data = { [record.id]: record };
     const list = mount(TransactionsView, { global });
     try {
@@ -271,7 +272,8 @@ describe("human-facing timestamp displays", () => {
   it("formats commit listings without rewriting their API timestamps", () => {
     const store = useControllerStore(), pending = transaction();
     pending.submitted_at = timestamp; pending.confirmation_deadline = timestamp;
-    vi.spyOn(store, "refreshTransactions").mockResolvedValue();
+    vi.spyOn(store, "refreshTransactionHistory").mockResolvedValue();
+    store.transactionHistory.data = { transactions: [transactionSummary(pending)], next_cursor: null };
     store.transactions.data = { [pending.id]: pending };
     const wrapper = mount(TransactionsView, { global });
     expect(wrapper.text()).toContain("Deadline (UTC)");

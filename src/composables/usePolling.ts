@@ -48,13 +48,14 @@ export function usePolling(): void {
     schedule(store.refreshState, () => store.activeTransactions.length || store.uncertain ? 1000 : store.softwareCheckPending ? 2000 : 5000,
       () => Boolean(store.state.error),
       () => overview() || route.path === "/config/upgrade" || route.name === "settings-advanced" ||
-        route.name === "transaction-detail" || store.softwareCheckPending, true);
+        store.softwareCheckPending, true);
     schedule(store.refreshRuntime, () => 5000, () => Boolean(store.runtime.error), () =>
       overview() || route.path.startsWith("/wireguard") || route.path === "/routes" ||
       route.path.startsWith("/services/"), true, 5000);
     schedule(store.refreshTransactions, () => store.activeTransactions.length || store.uncertain ? 1000 : 10000,
       () => Boolean(store.transactions.error),
-      () => overview() || route.name === "settings-advanced" || route.name === "transaction-detail", true);
+      () => overview() || route.name === "settings-advanced" || route.name === "transaction-detail" ||
+        store.activeTransactions.length > 0 || Boolean(store.uncertain), true);
     schedule(store.refreshStatistics, () => 3000, () => Boolean(store.statistics.error),
       () => (overview() && store.monitoring) || ["/diagnostics/traffic", "/diagnostics/interface-drops"].includes(route.path), true);
     schedule(store.refreshGatewayStatistics, () => 3000, () => Boolean(store.gatewayStatistics.error), () => store.gatewayMonitoring && (overview() || route.path === "/gateway-monitors"), true, 5000);

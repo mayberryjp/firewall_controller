@@ -1,3 +1,4 @@
+import { activeTransactionPage } from "../fixtures";
 import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -35,7 +36,7 @@ beforeEach(() => {
   vi.spyOn(api, "getPathTests").mockResolvedValue(pathTestStatus());
   vi.spyOn(api, "getDiscoveredInterfaces").mockResolvedValue(pathTestInterfaces());
   vi.spyOn(api, "getState").mockResolvedValue(state());
-  vi.spyOn(api, "getTransactions").mockResolvedValue({});
+  vi.spyOn(api, "getActiveTransactions").mockResolvedValue(activeTransactionPage({}));
   vi.spyOn(api, "startPathTest").mockImplementation(async () => {
     vi.mocked(api.getPathTests).mockResolvedValue(pathTestStatus(true));
     return pathTestStatus(true);

@@ -1,3 +1,4 @@
+import { activeTransactionPage, transactionSummary } from "../fixtures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { ApiFailure } from "@/services/api";
@@ -7,7 +8,8 @@ import { cloneConfig } from "@/services/configuration";
 import { config, state, transaction, runtime, statistics, software, vnstatReporting, mqttStatus, processHealthSnapshot } from "../fixtures";
 import { conntrackCatalog } from "../conntrackFixtures";
 vi.mock("@/services/netcontrol", () => ({
-  getState: vi.fn(), getRuntime: vi.fn(), getTransactions: vi.fn(), getTransaction: vi.fn(),
+  getState: vi.fn(), getRuntime: vi.fn(), getActiveTransactions: vi.fn(), getTransaction: vi.fn(),
+  getTransactionStatus: vi.fn(), getTransactionPage: vi.fn(),
   getStatistics: vi.fn(), getGatewayStatistics: vi.fn(), getRevisions: vi.fn(), getRevision: vi.fn(),
   submitPackage: vi.fn(), confirmTransaction: vi.fn(), rollbackTransaction: vi.fn(),
   restoreRevision: vi.fn(), reconcileServices: vi.fn(),
@@ -20,7 +22,10 @@ beforeEach(() => {
   setActivePinia(createPinia()); vi.resetAllMocks();
   vi.mocked(api.getState).mockResolvedValue(state());
   vi.mocked(api.getRuntime).mockResolvedValue(runtime());
-  vi.mocked(api.getTransactions).mockResolvedValue({});
+  vi.mocked(api.getActiveTransactions).mockResolvedValue(activeTransactionPage({}));
+  vi.mocked(api.getTransaction).mockResolvedValue(transaction());
+  vi.mocked(api.getTransactionStatus).mockResolvedValue(transactionSummary());
+  vi.mocked(api.getTransactionPage).mockResolvedValue({ transactions: [], next_cursor: null });
   vi.mocked(api.getRevisions).mockResolvedValue({ revisions: [] });
   vi.mocked(api.getStatistics).mockResolvedValue(statistics());
   vi.mocked(api.getGatewayStatistics).mockResolvedValue({ sample: statistics().sample, monitors: [] });
@@ -340,7 +345,7 @@ describe("independent reads and complete shared draft", () => {
     store.disconnect(); expect(store.platform.data).toBeNull();
   });
   it("connects through readable configuration when transaction discovery is unavailable", async () => {
-    vi.mocked(api.getTransactions).mockRejectedValue(new ApiFailure("transactions unavailable", 503));
+    vi.mocked(api.getActiveTransactions).mockRejectedValue(new ApiFailure("transactions unavailable", 503));
     const store = await connected();
     expect(store.readOnlyReason).toBe("");
     const candidate = config(); candidate.routes[0]!.metric = 42;
@@ -350,7 +355,7 @@ describe("independent reads and complete shared draft", () => {
   it("pushes configuration despite failed runtime, transaction and upgrade status reads", async () => {
     const store = await connected();
     vi.mocked(api.getRuntime).mockRejectedValue(new ApiFailure("NTP unavailable", 503));
-    vi.mocked(api.getTransactions).mockRejectedValue(new ApiFailure("transactions unavailable", 503));
+    vi.mocked(api.getActiveTransactions).mockRejectedValue(new ApiFailure("transactions unavailable", 503));
     vi.mocked(api.getSystemUpgrade).mockRejectedValue(new ApiFailure("upgrade status unavailable", 503));
     await store.refresh(); await store.refreshUpgrade();
     store.state.data = { ...state(), drift: true };
@@ -534,7 +539,8 @@ describe("independent reads and complete shared draft", () => {
   });
   it("establishes read access when state observation fails; keeps recovery/runtime usable", async () => {
     vi.mocked(api.getState).mockRejectedValue(new ApiFailure("observation failed", 503));
-    vi.mocked(api.getTransactions).mockResolvedValue({ one: transaction("recovery_failed") });
+    vi.mocked(api.getActiveTransactions).mockResolvedValue(activeTransactionPage({ one: transaction("recovery_failed") }));
+    vi.mocked(api.getTransaction).mockResolvedValue(transaction("recovery_failed"));
     const store = await connected();
     expect(store.state.error).toContain("observation failed");
     expect(store.runtime.data).not.toBeNull();
@@ -666,9 +672,9 @@ describe("provisional transaction safety", () => {
     const store = await connected(); const candidate = config(); candidate.routes[0]!.metric = 2; store.stage(candidate);
     const pending = transaction(); pending.candidate = candidate;
     vi.mocked(api.submitPackage).mockResolvedValue(pending);
-    vi.mocked(api.getTransactions).mockResolvedValue({ [pending.id]: pending });
+    vi.mocked(api.getActiveTransactions).mockResolvedValue(activeTransactionPage({ [pending.id]: pending }));
     // Discovery before submit must have no active transaction.
-    vi.mocked(api.getTransactions).mockResolvedValueOnce({});
+    vi.mocked(api.getActiveTransactions).mockResolvedValueOnce(activeTransactionPage({}));
     await store.apply(120, " route change ");
     expect(store.state.data?.revision).toBe("2026.10.29.1"); expect(store.submitted?.id).toBe(pending.id);
     expect(store.canApply).toBe(false); expect(api.confirmTransaction).not.toHaveBeenCalled();
@@ -697,8 +703,9 @@ describe("provisional transaction safety", () => {
     const store = await connected(); const candidate = config(); candidate.routes[0]!.metric = 2; store.stage(candidate);
     const failure = transaction("recovery_failed");
     vi.mocked(api.getTransaction).mockResolvedValue(failure);
+    vi.mocked(api.getTransactionStatus).mockResolvedValue(transactionSummary(failure));
     vi.mocked(api.submitPackage).mockRejectedValue(new ApiFailure("rollback failed", 500, failure, true));
-    vi.mocked(api.getTransactions).mockResolvedValueOnce({}).mockResolvedValue({ [failure.id]: failure });
+    vi.mocked(api.getActiveTransactions).mockResolvedValueOnce(activeTransactionPage({})).mockResolvedValue(activeTransactionPage({ [failure.id]: failure }));
     await store.apply(120, "");
     expect(store.activeTransactions[0]?.status).toBe("recovery_failed");
     expect(store.uncertain?.id).toBe(failure.id); expect(store.draft).not.toBeNull();
@@ -708,8 +715,9 @@ describe("provisional transaction safety", () => {
     const cause = `apply failed: ${"nested apply context: ".repeat(300)}gateway monitoring opt-in missing; rollback detail retained`;
     const failure = { ...transaction(outcome), candidate, error: cause };
     vi.mocked(api.getTransaction).mockResolvedValue(failure);
+    vi.mocked(api.getTransactionStatus).mockResolvedValue(transactionSummary(failure));
     vi.mocked(api.submitPackage).mockRejectedValue(new ApiFailure(cause, 500, failure, true));
-    vi.mocked(api.getTransactions).mockResolvedValueOnce({}).mockResolvedValue({ [failure.id]: failure });
+    vi.mocked(api.getActiveTransactions).mockResolvedValueOnce(activeTransactionPage({})).mockResolvedValue(activeTransactionPage({ [failure.id]: failure }));
     await store.apply(120, "");
     expect(store.transactions.data?.[failure.id]).toMatchObject({ id: failure.id, status: outcome, error: cause });
     expect(store.actionError).toBe(cause); expect(store.draft).toEqual(candidate); expect(store.baseRevision).toBe("2026.10.29.1");
@@ -777,11 +785,11 @@ describe("provisional transaction safety", () => {
     const store = await connected(), candidate = config(); candidate.routes[0]!.metric = 2; store.stage(candidate);
     const pending = transaction(); pending.candidate = candidate;
     vi.mocked(api.submitPackage).mockResolvedValue(pending);
-    vi.mocked(api.getTransactions).mockResolvedValueOnce({}).mockResolvedValue({ [pending.id]: pending });
+    vi.mocked(api.getActiveTransactions).mockResolvedValueOnce(activeTransactionPage({})).mockResolvedValue(activeTransactionPage({ [pending.id]: pending }));
     await store.apply(120, "");
     expect(store.draft).not.toBeNull();
     const committed = { ...pending, status: "committed" };
-    vi.mocked(api.getTransactions).mockResolvedValue({ [pending.id]: committed });
+    vi.mocked(api.getActiveTransactions).mockResolvedValue(activeTransactionPage({ [pending.id]: committed }));
     vi.mocked(api.getState).mockRejectedValueOnce(new ApiFailure("temporarily unavailable", 503));
     await store.refreshTransactions();
     expect(store.draft).not.toBeNull();
@@ -795,7 +803,7 @@ describe("provisional transaction safety", () => {
     const store = await connected(), candidate = config(); candidate.routes[0]!.metric = 2; store.stage(candidate);
     const rolledBack = transaction("rolled_back"); rolledBack.candidate = candidate;
     vi.mocked(api.submitPackage).mockResolvedValue(rolledBack);
-    vi.mocked(api.getTransactions).mockResolvedValue({ [rolledBack.id]: rolledBack });
+    vi.mocked(api.getActiveTransactions).mockResolvedValue(activeTransactionPage({ [rolledBack.id]: rolledBack }));
     await store.apply(120, "");
     expect(store.draft).toEqual(candidate); expect(store.submitted).toBeNull(); expect(store.baseRevision).toBe("2026.10.29.1");
     expect(store.notice).toContain("Server verified rollback");

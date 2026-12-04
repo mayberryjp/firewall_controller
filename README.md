@@ -2579,7 +2579,8 @@ validated; no WAN/source/route is inferred and no service is toggled on navigati
   not the retired host/managed names. Never sum overlapping physical/VLAN/veth/
   loopback counters as device-wide traffic. Coordinate frontend/backend rollout
   for handoff `2026-10-28-10`; real collector interoperability remains unverified.
-- The vnStat page reads `/statistics/vnstat` independently and shows Last report,
+- The vnStat page reads `/statistics/vnstat/reporting` independently, without
+  downloading accounting history, and shows Last report,
   Sent and Failed columns in the collector's existing table row, with any
   non-blocking reporting error inline. Tooltips explain attempt and UDP-delivery
   semantics without a separate reporting panel. `last_report_date` is an appliance-local
@@ -2978,6 +2979,14 @@ through `src/main.ts`.
   expired local clock or closed browser cannot establish server rollback.
 - A successful rollback restores modeled configuration, not lost connections,
   packets, handshakes, flow caches, interface identity indices, or external state.
-- Transaction history is an unpaginated server map with client filtering/paging;
-  large journals have backend scaling limits. Revision pagination uses exact
-  server-provided exclusive cursors.
+- Transaction history uses 20-row server-paginated metadata reads with opaque
+  cursors and server-side status/text filters. Text search covers transaction
+  metadata, not configuration snapshots or raw errors. Full configurations are
+  fetched for opened details or reconciliation, not every polling tick.
+  Active summaries and known-ID status reads retain confirmation and recovery
+  tracking through terminal outcomes, including after navigation.
+  Transaction/reporting reads use private in-memory conditional caching and
+  gzip through the registry; no snapshots are persisted in browser storage.
+  Deploy with the backend's required `2026-12-04-01` compact-read contract:
+  the old transaction collection shape is not supported. Revision pagination
+  continues to use exact server-provided exclusive cursors.

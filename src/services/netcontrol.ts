@@ -20,7 +20,7 @@ import {
   dropExportTokenSchema,
   mqttPasswordReferenceSchema, mqttStatusSchema, dynamicDnsSecretReferenceSchema, dynamicDnsStatusSchema, timezonesSchema, systemStatusSchema,
   stateSchema, runtimeSchema, transactionSchema, revisionPageSchema, discoveredInterfacesSchema, dhcpRetrySchema, connectionsPageSchema,
-  revisionSchema, revisionDetailSchema, statisticsSchema, transactionsSchema, dhcpRelayStatusPageSchema,
+  revisionSchema, revisionDetailSchema, statisticsSchema, transactionPageSchema, transactionSummarySchema, activeTransactionsSchema, dhcpRelayStatusPageSchema,
   gatewayStatisticsPageSchema, gatewayStatisticsDetailSchema, gatewayStatusPageSchema,
   applianceStatusPageSchema, ntpSchema, syslogSchema, vnstatSchema, vnstatReportingSchema, mdnsSchema, mdnsStatusPageSchema,
   gatewayMonitorSchema, rpfModeSchema, type ApplianceService, type RepairService, type PackageRequest,
@@ -175,9 +175,18 @@ export const getPlatformStatus = (signal?: AbortSignal) => request("GET", "/plat
 export const getRuntime = (signal?: AbortSignal) => request("GET", "/runtime", runtimeSchema, undefined, signal);
 export const getDiscoveredInterfaces = (signal?: AbortSignal) => request("GET", "/interfaces/discovered", discoveredInterfacesSchema, undefined, signal);
 export const retryDHCP = (name: string) => request("POST", `/interfaces/${id(name)}/dhcp/retry`, dhcpRetrySchema);
-export const getTransactions = (signal?: AbortSignal) => request("GET", "/transactions",
-  transactionsSchema, undefined, signal);
-export const getTransaction = (value: string) => request("GET", `/transactions/${id(value)}`, transactionSchema);
+export function getTransactionPage(query: { limit?: number; cursor?: string; status?: string; q?: string } = {}, signal?: AbortSignal) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) if (value !== undefined) params.set(key, String(value));
+  return request("GET", `/transactions${params.size ? `?${params}` : ""}`, transactionPageSchema, undefined, signal);
+}
+export const getTransactions = (signal?: AbortSignal) => getTransactionPage({}, signal);
+export const getActiveTransactions = (signal?: AbortSignal) =>
+  request("GET", "/transactions/active", activeTransactionsSchema, undefined, signal);
+export const getTransactionStatus = (value: string, signal?: AbortSignal) =>
+  request("GET", `/transactions/${id(value)}/status`, transactionSummarySchema, undefined, signal);
+export const getTransaction = (value: string, signal?: AbortSignal) =>
+  request("GET", `/transactions/${id(value)}`, transactionSchema, undefined, signal);
 export const getStatistics = (signal?: AbortSignal) => request("GET", "/statistics", statisticsSchema, undefined, signal);
 export const getFirewallCounters = (signal?: AbortSignal) => request("GET", "/statistics/firewall", firewallCountersSchema, undefined, signal);
 export function getFirewallDenyLog(query: FirewallDenyQuery = {}, signal?: AbortSignal) {
@@ -264,7 +273,7 @@ export const getGatewayStatus = (signal?: AbortSignal) =>
 export const getApplianceStatus = (service: ApplianceService, signal?: AbortSignal) =>
   request("GET", `/services/${service}/status`, applianceStatusPageSchema, undefined, signal);
 export const getVnStatReporting = (signal?: AbortSignal) =>
-  request("GET", "/statistics/vnstat", vnstatReportingSchema, undefined, signal);
+  request("GET", "/statistics/vnstat/reporting", vnstatReportingSchema, undefined, signal);
 export const getApplianceConfig = (service: ApplianceService, signal?: AbortSignal) =>
   service === "ntp" ? request("GET", "/services/ntp", ntpSchema, undefined, signal) :
     service === "syslog" ? request("GET", "/services/syslog", syslogSchema, undefined, signal) :

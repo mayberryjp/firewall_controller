@@ -322,7 +322,7 @@ describe("shared save safety", () => {
     vi.useFakeTimers();
     const store = useControllerStore(), pending = transaction(); stageDraft();
     vi.spyOn(store, "apply").mockResolvedValue({ ...pending, status: "applying" });
-    const read = vi.spyOn(store, "readTransaction").mockResolvedValue(pending);
+    const read = vi.spyOn(store, "readTransactionStatus").mockResolvedValue(pending);
     const wrapper = saveDialog();
     try {
       await wrapper.findAll("button").find(button => button.text() === "Push changes")!.trigger("click"); await flushPromises();
@@ -436,7 +436,7 @@ describe("shared save safety", () => {
     vi.useFakeTimers(); stageDraft();
     const pending = transaction(), store = useControllerStore();
     vi.spyOn(store, "apply").mockResolvedValue({ ...pending, status: "applying" });
-    const read = vi.spyOn(store, "readTransaction").mockResolvedValue({ ...pending, status: "committed" });
+    const read = vi.spyOn(store, "readTransactionStatus").mockResolvedValue({ ...pending, status: "committed" });
     const wrapper = saveDialog();
     try {
       await wrapper.findAll("button").find(button => button.text() === "Push changes")!.trigger("click"); await flushPromises();
