@@ -342,6 +342,48 @@ describe("shared save safety", () => {
     expect(wrapper.text()).not.toContain("Push blocked:");
     expect(wrapper.findAll("button").find(button => button.text() === "Push changes")!.attributes("disabled")).toBeUndefined();
   });
+  it("keeps superseded push status reads neutral and continues polling", async () => {
+    vi.useFakeTimers(); stageDraft();
+    const store = useControllerStore(), pending = transaction();
+    vi.spyOn(store, "apply").mockResolvedValue({ ...pending, status: "applying" });
+    let finish!: (result: null) => void;
+    const read = vi.spyOn(store, "readTransactionStatus")
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue(pending);
+    const wrapper = saveDialog();
+    try {
+      await wrapper.findAll("button").find(button => button.text() === "Push changes")!.trigger("click"); await flushPromises();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(wrapper.find(".push-diagnostic").exists()).toBe(false);
+      store.actionError = "Previous action failed";
+      finish(null); await flushPromises();
+      expect(wrapper.find(".push-diagnostic").exists()).toBe(false);
+      await vi.advanceTimersByTimeAsync(2000); await flushPromises();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(wrapper.text()).toContain("Changes applied.");
+      expect(wrapper.find(".push-diagnostic").exists()).toBe(false);
+    } finally { wrapper.unmount(); vi.useRealTimers(); }
+  });
+  it("shows real push status failures only after the read fails and clears them on recovery", async () => {
+    vi.useFakeTimers(); stageDraft();
+    const store = useControllerStore(), pending = transaction();
+    vi.spyOn(store, "apply").mockResolvedValue({ ...pending, status: "applying" });
+    let fail!: (error: Error) => void;
+    vi.spyOn(store, "readTransactionStatus")
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
+      .mockResolvedValue(pending);
+    const wrapper = saveDialog();
+    try {
+      await wrapper.findAll("button").find(button => button.text() === "Push changes")!.trigger("click"); await flushPromises();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(wrapper.find(".push-diagnostic").exists()).toBe(false);
+      fail(new Error("Status unavailable")); await flushPromises();
+      expect(wrapper.get(".push-diagnostic").text()).toContain("Status unavailable");
+      await vi.advanceTimersByTimeAsync(4000); await flushPromises();
+      expect(wrapper.find(".push-diagnostic").exists()).toBe(false);
+      expect(wrapper.text()).toContain("Changes applied.");
+    } finally { wrapper.unmount(); vi.useRealTimers(); }
+  });
   it("pushes and confirms in the same dialog then opens results without a Done step", async () => {
     stageDraft();
     const pending = transaction(), store = useControllerStore();

@@ -79,4 +79,24 @@ describe("compact transaction discovery", () => {
     expect((await store.readTransactionStatus(pending.id))?.candidate).toEqual(pending.candidate);
     expect(api.getTransaction).not.toHaveBeenCalled();
   });
+  it.each([false, true])("discards a superseded status read without reporting a failure (reject: %s)", async reject => {
+    const store = useControllerStore(), pending = transaction();
+    let finish!: () => void;
+    vi.mocked(api.getTransactionStatus).mockImplementationOnce(() => new Promise((resolve, fail) => {
+      finish = () => reject ? fail(new Error("Old connection failed")) : resolve(transactionSummary(pending));
+    }));
+    const reading = store.readTransactionStatus(pending.id);
+    store.disconnect(); store.connected = true;
+    finish();
+    expect(await reading).toBeNull();
+    expect(store.actionError).toBeNull();
+    expect(store.transactions.data?.[pending.id]).toBeUndefined();
+  });
+  it("reports an actual status read failure separately from action errors", async () => {
+    const store = useControllerStore();
+    store.actionError = "Previous action failed";
+    vi.mocked(api.getTransactionStatus).mockRejectedValueOnce(new Error("Status unavailable"));
+    await expect(store.readTransactionStatus("tx-test")).rejects.toThrow("Status unavailable");
+    expect(store.actionError).toBe("Previous action failed");
+  });
 });

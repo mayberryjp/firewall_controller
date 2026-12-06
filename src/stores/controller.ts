@@ -768,7 +768,10 @@ export const useControllerStore = defineStore("controller", () => {
       if (uncertain.value?.id === id && terminal(transaction)) uncertain.value = null;
       await settleSubmitted();
       return transaction;
-    } catch (error) { if (session === epoch) actionError.value = message(error); return null; }
+    } catch (error) {
+      if (session !== epoch || !connected.value) return null;
+      throw error;
+    }
   }
   async function mutate(operation: string, action: () => Promise<Transaction | RuntimeState>, id?: string): Promise<Transaction | null> {
     if (vlanAdoptionWriteBlockedReason.value) throw new Error(vlanAdoptionWriteBlockedReason.value);

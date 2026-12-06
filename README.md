@@ -1519,6 +1519,8 @@ If apply is disabled, the review page and apply dialog identify the blocking
 condition. **Commit & push** automatically refreshes committed configuration
 without discarding the draft or waiting for runtime and service diagnostics.
 Refreshing does not rebase a draft onto a newer committed revision.
+Push-status reads superseded by a commit action or connection change are discarded
+without an error; actual status-read failures remain visible until a successful read.
 Input and forwarding default policies remain separate because they control
 different traffic paths.
 
