@@ -345,6 +345,9 @@ export const dropExportUrlSchema = z.string().refine(value => {
 export const dropExportConfigSchema = z.object({
   url: dropExportUrlSchema,
   token_ref: z.string().regex(/^[a-f0-9]{32}$/, "A saved drop export token is required."),
+  source_interface: z.string().regex(/^[A-Za-z0-9_.-]{1,15}$/, "Use a valid interface name (1..15 ASCII letters, digits, underscore, hyphen or dot).")
+    .refine(value => !["lo", ".", ".."].includes(value), "Choose a managed non-loopback interface.")
+    .nullable().optional(),
 }).strict();
 export const dropExportTokenSchema = z.string().min(1).max(4096).regex(/^[A-Za-z0-9._~+/=-]+$/, "Use a bearer token containing only ASCII letters, digits or -._~+/=.");
 const rpfRuntimeFields = { mode: rpfModeSchema, family: z.literal("ipv4") };

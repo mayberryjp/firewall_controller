@@ -50,6 +50,7 @@ export function normalize(config: Config): Config {
   result.udp_broadcast_relay?.instances.forEach(instance => instance.interfaces.sort());
   if (!result.firewall.nat.destination_rewrite?.length) delete result.firewall.nat.destination_rewrite;
   if (result.firewall.drop_export === null) delete result.firewall.drop_export;
+  if (result.firewall.drop_export?.source_interface === null) delete result.firewall.drop_export.source_interface;
   result.dynamic_dns?.sort((a, b) => a.name.localeCompare(b.name));
   for (const area of ["dhcp_clients", "dns"] as const) {
     if (!Object.keys(result[area] ?? {}).length) delete result[area];
@@ -442,6 +443,10 @@ export function validateConfig(config: Config, parents: ParentInterface[] = [], 
     }
     if (!config.firewall.drop_logging_enabled) {
       issue("firewall.drop_export", "Keep Log firewall drops enabled, or clear the drop export URL to disable export.", "/settings/general");
+    }
+    const source = config.firewall.drop_export.source_interface;
+    if (source != null && !config.interfaces.some(link => link.name === source && link.up)) {
+      issue("firewall.drop_export.source_interface", "Choose an up managed source interface or Automatic routing.", "/settings/general");
     }
   }
   if (!rpfModeSchema.default("disabled").safeParse(config.firewall.rpf_mode).success) {

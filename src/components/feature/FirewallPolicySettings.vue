@@ -88,16 +88,6 @@ const selectedHostTitle = computed(() => hostOptions.value.find(host => host.id 
 watch(() => hostOptions.value.map(host => host.id), ids => {
   if (!ids.includes(selectedHostID.value)) selectedHostID.value = ids[0] ?? "";
 }, { immediate: true });
-const policy = ref<"accept" | "drop">("accept");
-watch(() => editingConfig.value?.firewall.policy, value => { if (value) policy.value = value; }, { immediate: true });
-function stage(): void {
-  if (!editingConfig.value) return;
-  try {
-    const candidate = cloneConfig(editingConfig.value);
-    candidate.firewall.policy = policy.value;
-    store.stage(candidate); emit("staged");
-  } catch (error) { emit("error", error instanceof Error ? error.message : "Unable to stage firewall setting"); }
-}
 </script>
 
 <template>
@@ -253,29 +243,6 @@ function stage(): void {
       />
     </div>
   </div>
-  <template v-else>
-    <div class="d-flex flex-wrap ga-3 align-center mb-4">
-      <v-select
-        v-model="policy"
-        label="Default policy"
-        :items="['accept', 'drop']"
-        hide-details
-      />
-      <v-btn
-        :disabled="Boolean(store.readOnlyReason)"
-        @click="stage"
-      >
-        Save
-      </v-btn>
-    </div>
-    <v-alert
-      v-if="selectedConfig?.firewall.policy === 'drop' || selectedConfig?.firewall.rules.some(item => !item.source && !item.destination)"
-      type="warning"
-      class="mb-4"
-    >
-      Default drop or catch-all rules may block access. Review the rules before applying.
-    </v-alert>
-  </template>
 </template>
 
 <style scoped>

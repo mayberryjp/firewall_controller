@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { configSchema, dhcpClientSchema, mqttSchema, blackholeSchema, revisionSchema, statisticsSchema, transactionSchema } from "@/types/domain";
 import { decodeJson, encodeJson, utf8Size } from "@/services/json";
-import { differenceContext, differences, endpoint, equalConfig, importConfig, normalize, prefix, requiredPermissions, validateConfig } from "@/services/configuration";
+import { cloneConfig, differenceContext, differences, endpoint, equalConfig, importConfig, normalize, prefix, requiredPermissions, validateConfig } from "@/services/configuration";
 import { config, statistics, transaction } from "../fixtures";
 
 describe("current flow export contract", () => {
@@ -150,6 +150,31 @@ describe("HTTP firewall drop export", () => {
     delete candidate.firewall.drop_export;
     expect(validateConfig(candidate)).toEqual([]);
     expect(candidate.firewall.drop_logging_enabled).toBe(false);
+  });
+  it("preserves the source interface through imports, transactions and revision change restoration", () => {
+    const before = config(), after = config();
+    after.firewall.drop_export = { ...destination, source_interface: "lab0" };
+    expect(importConfig(encodeJson(after)).firewall.drop_export).toEqual(after.firewall.drop_export);
+    expect(normalize(after).firewall.drop_export).toEqual(after.firewall.drop_export);
+    expect(transactionSchema.parse({ ...transaction(), candidate: after }).candidate.firewall.drop_export).toEqual(after.firewall.drop_export);
+    const change = differences(before, after)[0]!;
+    expect(differenceContext(before, after, change).after.firewall.drop_export).toEqual(after.firewall.drop_export);
+    expect(validateConfig(after)).toEqual([]);
+    const automatic = cloneConfig(after); automatic.firewall.drop_export!.source_interface = null;
+    const omitted = cloneConfig(after); delete omitted.firewall.drop_export!.source_interface;
+    expect(equalConfig(automatic, omitted)).toBe(true);
+  });
+  it.each(["", "lo", ".", "..", "too-long-interface", "bad/name", "日本語", 42])("rejects invalid export source %j", source_interface => {
+    const candidate = { ...config(), firewall: { ...config().firewall, drop_export: { ...destination, source_interface } } };
+    expect(configSchema.safeParse(candidate).success).toBe(false);
+  });
+  it.each(["missing", "down"] as const)("rejects a %s export source against the full candidate", mode => {
+    const candidate = config();
+    candidate.firewall.drop_export = { ...destination, source_interface: mode === "missing" ? "missing0" : "lab0" };
+    if (mode === "down") candidate.interfaces[0]!.up = false;
+    expect(validateConfig(candidate)).toContainEqual(expect.objectContaining({
+      path: "firewall.drop_export.source_interface", page: "/settings/general",
+    }));
   });
   it.each([
     "https://collector.example/wrong", "ftp://collector.example/v1/firewall/drops",

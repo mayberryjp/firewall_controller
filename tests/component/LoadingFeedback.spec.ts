@@ -123,6 +123,35 @@ describe("initial loading feedback", () => {
     await flushPromises();
     expect(wrapper.get("#general-timezone-description").text()).toContain(outcome === "success" ? "Clear to stop managing" : "Time zone permission denied");
   });
+  it.each(["success", "failure"] as const)("keeps firewall settings neutral during configuration loading then handles %s", async outcome => {
+    const store = useControllerStore();
+    store.state.loading = true;
+    const wrapper = render(SettingsView);
+    const policy = wrapper.findComponent({ name: "VSelect" });
+    const source = wrapper.findAllComponents({ name: "VSelect" }).find(item => item.attributes("id") === "general-drop-export-source")!;
+    expect(policy.attributes("disabled")).toBe("true");
+    expect(source.attributes("disabled")).toBe("true");
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+    store.state.loading = false;
+    if (outcome === "success") {
+      readyState();
+      store.state.data!.desired.firewall.policy = "drop";
+      store.state.data!.desired.firewall.drop_export = {
+        url: "https://collector.example/v1/firewall/drops", token_ref: "a".repeat(32), source_interface: "lab0",
+      };
+    } else store.state.error = "Configuration read denied";
+    await flushPromises();
+    if (outcome === "success") {
+      expect(policy.attributes("modelvalue")).toBe("drop");
+      expect(source.attributes("modelvalue")).toBe("lab0");
+      expect(policy.attributes("disabled")).toBe("false");
+      expect(source.attributes("disabled")).toBe("false");
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+    } else {
+      expect(wrapper.get('[role="alert"]').text()).toContain("Configuration read denied");
+      expect(policy.attributes("disabled")).toBe("true");
+    }
+  });
   it.each([OverviewBGP, OverviewCounters, OverviewGateways, OverviewInterfaces, OverviewSystem, OverviewWireGuard])(
     "does not mark an uninitialized overview dataset stale or unavailable (%s)", async component => {
       const wrapper = render(component); await flushPromises();

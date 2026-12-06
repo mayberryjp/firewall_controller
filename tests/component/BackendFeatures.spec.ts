@@ -3085,14 +3085,53 @@ describe("October 17 frontend workflows", () => {
     await wrapper.findAll("button").find(button => button.text() === "Reconcile all managed services")!.trigger("click");
     for (const permission of ["gateway_monitors.write", "ntp.write", "syslog.write", "vnstat.write"]) expect(wrapper.text()).toContain(permission);
   });
+  it.each([false, true])("stages the global firewall default from General settings with host policies %s", async policyMode => {
+    const store = useControllerStore();
+    if (policyMode) {
+      store.state.data!.desired.firewall.rules = [];
+      store.state.data!.desired.firewall.policies = {
+        hosts: [{ id: "server", name: "Server", addresses: ["192.0.2.20"], policy: "accept", rules: [] }],
+        interfaces: [{ interface: "lab0", rules: [{ action: "accept" }] }],
+      };
+    }
+    const desired = structuredClone(store.state.data!.desired);
+    const draft = cloneConfig(desired); draft.routes[0]!.metric = 42; draft.firewall.policy = "accept"; store.stage(draft);
+    const apply = vi.spyOn(store, "apply");
+    const wrapper = await render(SettingsView, "/settings/general");
+    try {
+      expect(wrapper.findAll(".setting-name").map(row => row.text()).slice(2, 5)).toEqual([
+        "Time zone", "Default firewall policy", "Enable IPv6",
+      ]);
+      const selector = wrapper.findAllComponents(stubs.VSelect).find(item => item.attributes("id") === "general-firewall-policy")!;
+      expect(selector.props("modelValue")).toBe("accept");
+      selector.vm.$emit("update:modelValue", "drop"); await flushPromises();
+      expect(store.draft!.firewall.policy).toBe("accept");
+      await wrapper.get("form").trigger("submit");
+      expect(store.draft!.firewall).toEqual({ ...desired.firewall, policy: "drop" });
+      expect(store.draft!.routes[0]!.metric).toBe(42);
+      expect(store.state.data!.desired).toEqual(desired);
+      expect(requiredPermissions(store.diff)).toContain("firewall.write");
+      expect(apply).not.toHaveBeenCalled();
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
+      expect(wrapper.findComponent({ name: "VAlert" }).exists()).toBe(false);
+      wrapper.findAllComponents(stubs.VSwitch).find(item => item.attributes("id") === "general-icmp")!.vm.$emit("update:modelValue", false);
+      await wrapper.get("form").trigger("submit");
+      expect(store.draft!.firewall.policy).toBe("drop");
+      selector.vm.$emit("update:modelValue", "accept");
+      await wrapper.get("form").trigger("submit");
+      expect(store.draft!.firewall.policy).toBe("accept");
+      store.busy = true; await flushPromises();
+      expect(selector.props("disabled")).toBe(true);
+    } finally { wrapper.unmount(); }
+  });
   it("keeps global drop logging before RPF and stages explicit false through the shared SAVE flow", async () => {
     const store = useControllerStore(), desired = structuredClone(store.state.data!.desired);
     const draft = structuredClone(desired); draft.routes[0]!.metric = 42; store.stage(draft);
     const apply = vi.spyOn(store, "apply");
     const wrapper = await render(SettingsView, "/settings/general");
     try {
-      expect(wrapper.findAll(".setting-row").slice(-4).map(row => row.get(".setting-name").text())).toEqual([
-        "Log firewall drops", "Drop export URL", "Drop export token", "IPv4 reverse-path filtering",
+      expect(wrapper.findAll(".setting-row").slice(-5).map(row => row.get(".setting-name").text())).toEqual([
+        "Log firewall drops", "Drop export URL", "Drop export token", "Drop export source interface", "IPv4 reverse-path filtering",
       ]);
       const toggle = wrapper.findAllComponents(stubs.VSwitch).find(item => item.attributes("id") === "general-drop-logging")!;
       expect(toggle.props("modelValue")).toBe(true);
@@ -3151,6 +3190,58 @@ describe("October 17 frontend workflows", () => {
       expect(store.draft!.firewall.drop_logging_enabled).toBe(true);
       expect(store.state.data!.desired.firewall.drop_export).toEqual(destination);
       expect(requiredPermissions(store.diff)).toContain("firewall.write");
+    } finally { wrapper.unmount(); }
+  });
+  it("loads and stages a drop export source interface without losing it on unrelated saves", async () => {
+    const store = useControllerStore(), desired = store.state.data!.desired;
+    desired.interfaces.push(
+      { ...desired.interfaces[0]!, name: "wan0", role: "wan" },
+      { ...desired.interfaces[0]!, name: "vlan2", kind: "vlan", role: "unassigned", vlan: { parent: "lab0", id: 2 } },
+      { ...desired.interfaces[0]!, name: "spare0", up: false },
+    );
+    const destination = { url: "https://collector.example/v1/firewall/drops", token_ref: "a".repeat(32), source_interface: "lab0" };
+    desired.firewall.drop_export = destination;
+    const submit = vi.spyOn(api, "submitPackage");
+    const wrapper = await render(SettingsView, "/settings/general");
+    try {
+      const selector = wrapper.findAllComponents(stubs.VSelect).find(item => item.attributes("id") === "general-drop-export-source")!;
+      expect(selector.props("modelValue")).toBe("lab0");
+      expect(selector.props("items").map((item: { value: string }) => item.value)).toEqual(["", "lab0", "vlan2", "wan0"]);
+      await wrapper.get("form").trigger("submit");
+      expect(store.draft!.firewall.drop_export).toEqual(destination);
+      selector.vm.$emit("update:modelValue", "wan0");
+      await wrapper.get("form").trigger("submit");
+      expect(store.draft!.firewall.drop_export).toEqual({ ...destination, source_interface: "wan0" });
+      wrapper.findAllComponents(stubs.VSwitch).find(item => item.attributes("id") === "general-icmp")!.vm.$emit("update:modelValue", false);
+      await wrapper.get("form").trigger("submit");
+      expect(store.draft!.firewall.drop_export?.source_interface).toBe("wan0");
+      selector.vm.$emit("update:modelValue", "");
+      await wrapper.get("form").trigger("submit");
+      expect(store.draft!.firewall.drop_export).toEqual({ url: destination.url, token_ref: destination.token_ref });
+      expect(desired.firewall.drop_export).toEqual(destination);
+      expect(submit).not.toHaveBeenCalled();
+      expect(wrapper.findComponent({ name: "VAlert" }).exists()).toBe(false);
+    } finally { wrapper.unmount(); }
+  });
+  it.each(["down", "deleted"] as const)("rejects a %s drop export source inline without staging or silently selecting automatic routing", async change => {
+    const store = useControllerStore();
+    store.state.data!.desired.firewall.drop_export = {
+      url: "https://collector.example/v1/firewall/drops", token_ref: "a".repeat(32), source_interface: "lab0",
+    };
+    const wrapper = await render(SettingsView, "/settings/general");
+    try {
+      const desired = cloneConfig(store.state.data!.desired);
+      if (change === "down") desired.interfaces[0]!.up = false;
+      else desired.interfaces = [];
+      store.state.data = { ...store.state.data!, desired };
+      await flushPromises();
+      const selector = wrapper.findAllComponents(stubs.VSelect).find(item => item.attributes("id") === "general-drop-export-source")!;
+      expect(selector.props("modelValue")).toBe("lab0");
+      expect(selector.props("items")).toContainEqual({ title: "lab0 (unavailable)", value: "lab0" });
+      await wrapper.get("form").trigger("submit");
+      expect(wrapper.get("#general-drop-export-error").text()).toContain("Choose an up managed source interface");
+      expect(store.draft).toBeNull();
+      expect(wrapper.findComponent({ name: "VAlert" }).exists()).toBe(false);
     } finally { wrapper.unmount(); }
   });
   it.each([
@@ -3361,7 +3452,7 @@ describe("October 17 frontend workflows", () => {
     const wrapper = await render(SettingsView, "/settings/general");
     await flushPromises();
     const labels = wrapper.findAll("label.setting-name").map(label => label.text());
-    expect(labels.slice(0, 4)).toEqual(["Host name", "Domain name", "Time zone", "Enable IPv6"]);
+    expect(labels.slice(0, 5)).toEqual(["Host name", "Domain name", "Time zone", "Default firewall policy", "Enable IPv6"]);
     expect(wrapper.get("#general-hostname-description").text()).toContain("applied at startup and after confirmed changes, not continuously enforced");
     expect(wrapper.get("#general-hostname-description").text()).toContain("Later external changes are not undone automatically");
     expect(wrapper.get("#general-hostname-description").text()).toContain("the current name is kept");

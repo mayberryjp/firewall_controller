@@ -535,6 +535,14 @@ the bearer token in plaintext. Leave the token blank to keep its saved reference
 or enter a replacement to rotate it. Tokens are uploaded privately and never
 stored in configuration drafts or exports. Clear the URL to disable export
 without disabling local capture; logging must remain on while export is configured.
+**Drop export source interface** selects an up managed interface, including WAN,
+VLAN or WireGuard, or **Automatic routing** (omitted `source_interface`).
+Saved selections survive unrelated edits, imports and revision restores; missing
+or down selections must be corrected before saving. Selected-interface HTTP failures
+do not fall back to an unbound connection. DNS remains unbound and downstream NAT
+can rewrite source addresses. Changing source discards pending exports.
+Deploy the matching [December 6 backend](https://github.com/mayberryjp/firewall_backend/blob/main/docs/frontend-handoffs/2026-12-06.md#2026-12-06-02-firewall-drop-export-source-interface)
+before selecting an interface; the journal describes an unreleased implementation.
 Delivery uses bounded memory queues, with no history replay or durable spool;
 outages and restarts can lose drops. This is separate from general syslog.
 Deploy the matching [December 2 backend](https://github.com/mayberryjp/firewall_backend/blob/main/docs/frontend-handoffs/2026-12-02.md)
@@ -1427,6 +1435,14 @@ observations: `current` means the last application verified a match, not a live
 measurement. Its states are `unmanaged|current|error|paused|simulated|unavailable`,
 without `applying`. General settings remains configuration-only, with no new status
 panel or polling.
+**Default firewall policy** is in General settings, between **Time zone** and
+**Enable IPv6**, in both legacy and host/interface policy modes. It stages an
+explicit `firewall.policy` (`accept` or `drop`) in the full candidate through the
+existing SAVE/apply/confirm flow, preserving other settings. Interface permits,
+host policies, established connections and the enabled IPv4 ICMP exception still
+take precedence. Review permits and verify required connectivity before confirming;
+allow rollback if access breaks. The PROTECTED HOSTS page retains only host-specific
+default actions, not the global selector.
 General settings owns the single **Ignore DHCP-provided DNS servers** control.
 Changing it and saving writes `dns[interface].override_dhcp_dns` for every currently
 configured interface, including down and unassigned links, without changing servers

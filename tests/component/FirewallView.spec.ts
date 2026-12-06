@@ -297,8 +297,10 @@ describe("PROTECTED HOSTS host navigation", () => {
   it("keeps the existing legacy forwarding editor when no host-policy configuration exists", () => {
     useControllerStore().state.data = { ...state(), desired: config() };
     wrapper = mount(FirewallView, { global: { stubs: { ...stubs, ResourceTable: true } } });
-    expect(wrapper.findAll("button").map(button => button.text())).toEqual(["Add rule", "Save"]);
-    expect(wrapper.findAll("select")).toHaveLength(1); expect(wrapper.text()).toContain("Default policy");
+    expect(wrapper.findAll("button").map(button => button.text())).toEqual(["Add rule"]);
+    expect(wrapper.find("select").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("Default policy");
+    expect(wrapper.text()).not.toContain("Default drop or catch-all");
     expect(wrapper.findComponent({ name: "ResourceTable" }).exists()).toBe(true);
   });
 });

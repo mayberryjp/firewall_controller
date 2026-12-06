@@ -3,13 +3,23 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useControllerStore } from "@/stores/controller";
 import { cloneConfig, ipv6Conflicts, stableJson, validateConfig } from "@/services/configuration";
 import { getTimezones, uploadDropExportToken } from "@/services/netcontrol";
+import { interfaceChoices } from "@/services/resourceCollections";
 import { dropExportTokenSchema, rpfModeSchema, type RpfMode } from "@/types/domain";
 
 const store = useControllerStore();
 const selectedConfig = computed(() => store.draft ?? store.state.data?.desired);
 const allowICMP = ref(true);
 const logDrops = ref(true);
+const firewallPolicy = ref<"accept" | "drop">("accept");
 const dropExportUrl = ref(""), dropExportToken = ref(""), dropExportError = ref("");
+const dropExportSource = ref("");
+const dropExportInterfaces = computed(() => {
+  const choices = interfaceChoices(selectedConfig.value?.interfaces.filter(link => link.up) ?? []);
+  if (dropExportSource.value && !choices.some(choice => choice.value === dropExportSource.value)) {
+    choices.push({ title: `${dropExportSource.value} (unavailable)`, value: dropExportSource.value });
+  }
+  return [{ title: "Automatic routing", value: "" }, ...choices];
+});
 const saving = ref(false);
 let tokenUpload: AbortController | undefined, alive = true;
 const rpfMode = ref<RpfMode>("disabled");
@@ -37,7 +47,9 @@ watch(() => selectedConfig.value?.firewall.allow_all_icmp, value => {
   if (value !== undefined) allowICMP.value = value;
 }, { immediate: true });
 watch(() => selectedConfig.value?.firewall.drop_logging_enabled, value => { logDrops.value = value !== false; }, { immediate: true });
+watch(() => selectedConfig.value?.firewall.policy, value => { firewallPolicy.value = value ?? "accept"; }, { immediate: true });
 watch(() => selectedConfig.value?.firewall.drop_export?.url, value => { dropExportUrl.value = value ?? ""; }, { immediate: true });
+watch(() => selectedConfig.value?.firewall.drop_export?.source_interface, value => { dropExportSource.value = value ?? ""; }, { immediate: true });
 watch(() => store.sessionVersion, () => {
   tokenUpload?.abort(); dropExportToken.value = ""; dropExportError.value = "";
 });
@@ -72,6 +84,7 @@ async function stage(): Promise<void> {
   saving.value = true;
   try {
     const candidate = cloneConfig(selectedConfig.value);
+    candidate.firewall.policy = firewallPolicy.value;
     candidate.ipv6_enabled = enableIPv6.value;
     candidate.firewall.drop_logging_enabled = logDrops.value;
     const url = dropExportUrl.value.trim();
@@ -93,6 +106,7 @@ async function stage(): Promise<void> {
       }
       candidate.firewall.drop_export = {
         url, token_ref: candidate.firewall.drop_export?.token_ref ?? "0".repeat(32),
+        ...(dropExportSource.value ? { source_interface: dropExportSource.value } : {}),
       };
     } else delete candidate.firewall.drop_export;
     const exportIssues = validateConfig(candidate).filter(item => item.path.startsWith("firewall.drop_export"));
@@ -162,11 +176,11 @@ async function stage(): Promise<void> {
       {{ store.readOnlyNotice }}
     </v-alert>
     <v-alert
-      v-if="error"
+      v-if="error || store.state.error"
       type="error"
       class="mb-4"
     >
-      {{ error }}
+      {{ error || store.state.error }}
     </v-alert>
     <form @submit.prevent="stage">
       <div class="settings-head">
@@ -257,6 +271,34 @@ async function stage(): Promise<void> {
             class="setting-desc"
           >
             {{ timezoneError ? `The time zone list could not be loaded: ${timezoneError}` : timezoneItems.length ? 'Clear to stop managing the time zone; the current zone is kept. Running processes may keep the previous zone.' : 'The time zone list is unavailable.' }}
+          </p>
+        </div>
+      </div>
+      <v-divider />
+      <div class="setting-row">
+        <label
+          for="general-firewall-policy"
+          class="setting-name"
+        >
+          Default firewall policy
+        </label>
+        <div class="setting-control">
+          <v-select
+            id="general-firewall-policy"
+            v-model="firewallPolicy"
+            :items="['accept', 'drop']"
+            aria-label="Default firewall policy"
+            aria-describedby="general-firewall-policy-description"
+            :disabled="blocked"
+            density="compact"
+            hide-details
+            class="setting-field"
+          />
+          <p
+            id="general-firewall-policy-description"
+            class="setting-desc"
+          >
+            Default for unmatched forwarding traffic. Existing permits and exceptions still apply.
           </p>
         </div>
       </div>
@@ -443,6 +485,35 @@ async function stage(): Promise<void> {
             class="text-error text-body-2 mb-0"
           >
             {{ dropExportError }}
+          </p>
+        </div>
+      </div>
+      <v-divider />
+      <div class="setting-row">
+        <label
+          for="general-drop-export-source"
+          class="setting-name"
+        >
+          Drop export source interface
+        </label>
+        <div class="setting-control">
+          <v-select
+            id="general-drop-export-source"
+            v-model="dropExportSource"
+            :items="dropExportInterfaces"
+            aria-label="Drop export source interface"
+            aria-describedby="general-drop-export-source-description general-drop-export-error"
+            :disabled="blocked || !dropExportUrl.trim()"
+            density="compact"
+            hide-details
+            class="setting-field"
+          />
+          <p
+            id="general-drop-export-source-description"
+            class="setting-desc"
+          >
+            Changing source discards pending exports. Selected-interface failures never fall back to WAN.
+            DNS is not pinned; NAT may rewrite the source.
           </p>
         </div>
       </div>
