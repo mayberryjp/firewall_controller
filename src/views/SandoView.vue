@@ -137,6 +137,9 @@ onBeforeUnmount(() => { syncRequest?.abort(); store.editorDirty = false; });
       class="mb-4"
     />
     <v-btn
+      color="primary"
+      variant="flat"
+      prepend-icon="mdi-content-save-outline"
       :disabled="Boolean(settingsBlocked)"
       class="mb-4"
       @click="saveEndpoint"

@@ -4,6 +4,29 @@ import { config } from "../fixtures";
 import { sandoSchema } from "../../src/services/sandoState";
 import { sandoStatus } from "../sandoFixtures";
 
+test("endpoint save is visually distinct and stages edits without applying them", async ({ page }) => {
+  const initialConfig = config();
+  initialConfig.sando = sandoSchema.parse({ api_url: "https://sando.example" });
+  const backend = await mockBackend(page, { initialConfig, sandoStatus: sandoStatus() });
+  await page.goto("/connect");
+  await page.getByLabel("Registry admin password").fill("registry-test-password");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Overview", exact: true })).toBeVisible();
+  await page.goto("/settings/sando");
+  const save = page.getByRole("button", { name: "Save endpoint", exact: true });
+  await expect(save).toBeEnabled();
+  await expect(save).toHaveCSS("background-color", "rgb(74, 144, 217)");
+  await expect(save.locator(".v-btn__prepend .v-icon")).toBeVisible();
+  await page.getByLabel("Sando API endpoint", { exact: true }).fill("https://new-sando.example");
+  await save.click();
+  await expect(page.getByText("Endpoint staged.", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Sando API endpoint", { exact: true })).toHaveValue("https://new-sando.example");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(backend.writes).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
 for (const target of ["hosts", "policies"] as const)
 test(`force ${target} sync uses the server with automation disabled and no browser import`, async ({ page }) => {
   const initialConfig = config(), status = sandoStatus();
